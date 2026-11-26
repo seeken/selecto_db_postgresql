@@ -43,7 +43,7 @@ defmodule SelectoDBPostgreSQL.UnionCteBodyIntegrationTest do
         associations: %{}
       }
     }
-    |> Selecto.configure(ctx.connection, adapter: Adapter, validate: false)
+    |> Selecto.configure!(ctx.connection, adapter: Adapter, validate: false)
   end
 
   defp union_body(ctx, member_cte?) do

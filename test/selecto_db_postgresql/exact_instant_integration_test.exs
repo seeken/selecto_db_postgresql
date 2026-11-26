@@ -49,7 +49,7 @@ defmodule SelectoDBPostgreSQL.ExactInstantIntegrationTest do
     }
 
     query =
-      Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+      Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
       |> Selecto.select(["id"])
       |> Selecto.filter(Selecto.Expr.instant_compare(field, operation, decimal))
       |> Selecto.order_by(["id"])

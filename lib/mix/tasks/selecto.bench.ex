@@ -172,10 +172,10 @@ defmodule Mix.Tasks.Selecto.Bench do
     bench_queries = bench_queries_module()
 
     simple_selecto =
-      Selecto.configure(simple_domain(), conn, validate: Keyword.get(opts, :validate, false))
+      Selecto.configure!(simple_domain(), conn, validate: Keyword.get(opts, :validate, false))
 
     joined_selecto =
-      Selecto.configure(joined_domain(), conn, validate: Keyword.get(opts, :validate, false))
+      Selecto.configure!(joined_domain(), conn, validate: Keyword.get(opts, :validate, false))
 
     simple_selecto_query = simple_selecto_query(simple_selecto)
     joined_selecto_query = joined_selecto_query(joined_selecto)

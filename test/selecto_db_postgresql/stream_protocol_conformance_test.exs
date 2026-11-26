@@ -91,7 +91,7 @@ defmodule SelectoDBPostgreSQL.StreamProtocolConformanceTest do
       )
 
     refused =
-      assert_raise Selecto.Error.Refused, ~r/Timed out waiting for streamed rows/, fn ->
+      assert_raise Selecto.Error, ~r/Timed out waiting for streamed rows/, fn ->
         Enum.to_list(stream)
       end
 
@@ -111,7 +111,7 @@ defmodule SelectoDBPostgreSQL.StreamProtocolConformanceTest do
 
     started_at = System.monotonic_time(:millisecond)
 
-    refused = assert_raise Selecto.Error.Refused, fn -> Enum.to_list(stream) end
+    refused = assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
     assert refused.type == :query_error
 
     # Well inside the stream's receive timeout: load must not fail it.

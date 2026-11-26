@@ -162,7 +162,7 @@ defmodule SelectoDBPostgreSQL.ExtensionOperatorIntegrationTest do
 
         {:ok, stream} =
           domain
-          |> Selecto.configure(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
+          |> Selecto.configure!(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
           |> Selecto.select(["id"])
           |> Selecto.order_by(["id"])
           |> Selecto.execute_stream(max_rows: 1, receive_timeout: 5_000)

@@ -66,7 +66,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
       )
 
   defp ad_hoc(ctx, domain) do
-    Selecto.configure(domain, ctx.connection, adapter: Adapter)
+    Selecto.configure!(domain, ctx.connection, adapter: Adapter)
     |> Selecto.join(:reviews,
       source: ctx.reviews,
       type: :left,
@@ -80,11 +80,11 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   defp subquery_join(ctx, inner_schema \\ nil) do
     sub =
-      Selecto.configure(reviews(ctx, inner_schema), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx, inner_schema), ctx.connection, adapter: Adapter)
       |> Selecto.select(["product_id", "title"])
       |> Selecto.filter({"rating", {:>=, 4}})
 
-    Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+    Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
     |> Selecto.DynamicJoin.join_subquery(:best, sub, on: [%{left: "id", right: "product_id"}])
     |> Selecto.select(["name", "best.title"])
     |> Selecto.order_by("name")
@@ -99,7 +99,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   test "an ad-hoc join on a VALUES list the statement defines answers", ctx do
     query =
-      Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_values([[1, "first"]], columns: ["product_id", "label"], as: "labels")
       |> Selecto.join(:labels,
         source: "labels",
@@ -124,10 +124,10 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   defp ad_hoc_and_subquery(ctx, outer_schema, inner_schema) do
     sub =
-      Selecto.configure(reviews(ctx, inner_schema), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx, inner_schema), ctx.connection, adapter: Adapter)
       |> Selecto.select(["product_id", "title"])
 
-    Selecto.configure(products(ctx, outer_schema), ctx.connection, adapter: Adapter)
+    Selecto.configure!(products(ctx, outer_schema), ctx.connection, adapter: Adapter)
     |> Selecto.join(:rv,
       source: ctx.reviews,
       type: :left,
@@ -140,18 +140,18 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
   end
 
   defp review_titles(ctx, schema) do
-    Selecto.configure(reviews(ctx, schema), ctx.connection, adapter: Adapter)
+    Selecto.configure!(reviews(ctx, schema), ctx.connection, adapter: Adapter)
     |> Selecto.select(["title"])
   end
 
   defp lateral_reviews(ctx) do
     child = fn _parent ->
-      Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.select(["title"])
       |> Selecto.filter({"product_id", {:ref, "selecto_root.id"}})
     end
 
-    Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+    Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
     |> Selecto.lateral_join(:left, child, "lat")
     |> Selecto.select(["name", "lat.title"])
     |> Selecto.order_by("name")
@@ -159,11 +159,11 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   defp cte_reviews(ctx, name) do
     body = fn ->
-      Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.select(["product_id", "title"])
     end
 
-    Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+    Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
     |> Selecto.with_cte(name, body,
       join: [owner_key: :id, related_key: :product_id, fields: %{title: %{type: :string}}]
     )
@@ -200,13 +200,13 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
     inner = fn table ->
       domain = put_in(reviews(ctx), [:source, :source_table], table)
 
-      Selecto.configure(domain, ctx.connection, adapter: Adapter)
+      Selecto.configure!(domain, ctx.connection, adapter: Adapter)
       |> Selecto.select(["product_id", "title"])
     end
 
     for table <- [ctx.reviews, only] do
       query =
-        Selecto.configure(products(ctx, ctx.alt), ctx.connection, adapter: Adapter)
+        Selecto.configure!(products(ctx, ctx.alt), ctx.connection, adapter: Adapter)
         |> Selecto.DynamicJoin.join_subquery(:best, inner.(table),
           on: [%{left: "id", right: "product_id"}]
         )
@@ -219,12 +219,12 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   test "a CTE or VALUES name the statement reads as a table refuses, wherever it is", ctx do
     cte_body = fn ->
-      Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.select(["product_id", "title"])
     end
 
     alt_body = fn ->
-      Selecto.configure(reviews(ctx, ctx.alt), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx, ctx.alt), ctx.connection, adapter: Adapter)
       |> Selecto.select(["product_id", "title"])
     end
 
@@ -234,7 +234,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
           &Selecto.with_values(&1, [[1, "V"]], columns: ["product_id", "title"], as: ctx.reviews)
         ] do
       right =
-        Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+        Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
         |> define.()
         |> Selecto.select(["name"])
 
@@ -244,12 +244,12 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
     # A subquery's inner query defines a CTE named like the outer root.
     inner =
-      Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_cte(ctx.products, cte_body)
       |> Selecto.select(["product_id", "title"])
 
     query =
-      Selecto.configure(products(ctx, ctx.alt), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx, ctx.alt), ctx.connection, adapter: Adapter)
       |> Selecto.DynamicJoin.join_subquery(:best, inner, on: [%{left: "id", right: "product_id"}])
       |> Selecto.select(["name", "best.title"])
 
@@ -259,14 +259,14 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
     # same name is a table at one place and a list at another, which refuses on
     # every adapter.
     two =
-      Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_cte(
         "c1",
         alt_body,
         join: [owner_key: :id, related_key: :product_id, fields: %{title: %{type: :string}}]
       )
       |> Selecto.with_cte(ctx.reviews, fn ->
-        Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+        Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
         |> Selecto.select(["id", "name"])
       end)
       |> Selecto.select(["name", "c1.title"])
@@ -308,7 +308,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
   end
 
   defp liked_products(ctx, schema) do
-    Selecto.configure(reviews_to_products(ctx, schema), ctx.connection, adapter: Adapter)
+    Selecto.configure!(reviews_to_products(ctx, schema), ctx.connection, adapter: Adapter)
     |> Selecto.filter({"rating", {:>=, 4}})
     |> Selecto.retarget(:prod)
   end
@@ -336,9 +336,9 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
   test "a CTE body's own CTEs are emitted inside it; its VALUES lists stay visible", ctx do
     body = fn own_name ->
       fn ->
-        Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+        Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
         |> Selecto.with_cte(own_name, fn ->
-          Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+          Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
           |> Selecto.select(["id"])
           |> Selecto.filter({"id", 2})
         end)
@@ -353,7 +353,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
     end
 
     outer = fn builder ->
-      Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_cte("cb", builder,
         join: [owner_key: :id, related_key: :product_id, fields: %{title: %{type: :string}}]
       )
@@ -370,7 +370,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
     # A VALUES list of the enclosing query is visible in its CTE bodies.
     labelled = fn ->
-      Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.join(:vl,
         source: "vlist",
         type: :inner,
@@ -382,7 +382,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
     end
 
     query =
-      Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_values([[1, "V"]], columns: ["product_id", "label"], as: "vlist")
       |> Selecto.with_cte("cl", labelled,
         join: [owner_key: :id, related_key: :product_id, fields: %{label: %{type: :string}}]
@@ -406,7 +406,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
       Selecto.Advanced.CTE.create_cte(
         shadow,
         fn ->
-          Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+          Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
           |> Selecto.select(["id", "name"])
           |> Selecto.filter({"id", 1})
         end,
@@ -414,7 +414,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
       )
 
     body = fn ->
-      Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_ctes([spec])
       |> Selecto.join(:cj,
         source: shadow,
@@ -427,7 +427,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
     end
 
     for order <- [:statement_copy_after, :statement_copy_before] do
-      base = Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+      base = Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
       base = if order == :statement_copy_before, do: Selecto.with_ctes(base, [spec]), else: base
 
       query =
@@ -445,18 +445,18 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   test "a recursive CTE whose base defines its own CTE refuses, typed", ctx do
     query =
-      Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_recursive_cte("walk",
         base_query: fn ->
-          Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+          Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
           |> Selecto.with_cte("zz", fn ->
-            Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+            Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
             |> Selecto.select(["id"])
           end)
           |> Selecto.select(["product_id"])
         end,
         recursive_query: fn _ref ->
-          Selecto.configure(reviews(ctx), ctx.connection, adapter: Adapter)
+          Selecto.configure!(reviews(ctx), ctx.connection, adapter: Adapter)
           |> Selecto.join(:w,
             source: "walk",
             type: :inner,
@@ -480,7 +480,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
 
   test "a recursive base built from a root carrying its VALUES list reads the statement's", ctx do
     root =
-      Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+      Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
       |> Selecto.with_values([[1, "V"]], columns: ["product_id", "label"], as: "vv")
 
     query =
@@ -488,7 +488,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
       |> Selecto.with_recursive_cte("walk",
         base_query: fn -> root |> Selecto.select(["id"]) |> Selecto.filter({"id", 1}) end,
         recursive_query: fn _ref ->
-          Selecto.configure(products(ctx), ctx.connection, adapter: Adapter)
+          Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)
           |> Selecto.join(:w,
             source: "walk",
             type: :inner,

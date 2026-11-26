@@ -45,7 +45,7 @@ defmodule SelectoDBPostgreSQL.CoDomainTest do
   end
 
   defp target(connection) do
-    Selecto.configure(target_domain(), Selecto.Runtime.Context.new(Adapter, connection))
+    Selecto.configure!(target_domain(), Selecto.Runtime.Context.new(Adapter, connection))
   end
 
   test "lookup plans preserve required filters, bind prefix search, and rank before named ordering" do

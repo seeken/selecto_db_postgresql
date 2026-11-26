@@ -148,7 +148,7 @@ defmodule SelectoDBPostgreSQL.ComputedShorthandTest do
           schemas: %{},
           joins: %{}
         }
-        |> Selecto.configure(connection, adapter: Adapter)
+        |> Selecto.configure!(connection, adapter: Adapter)
         |> Selecto.select(["id", Selecto.Expr.as(bucket, "band")])
         |> Selecto.order_by("id")
 
@@ -203,6 +203,6 @@ defmodule SelectoDBPostgreSQL.ComputedShorthandTest do
       },
       joins: %{event: %{type: :left}}
     }
-    |> Selecto.configure(connection, adapter: Adapter)
+    |> Selecto.configure!(connection, adapter: Adapter)
   end
 end

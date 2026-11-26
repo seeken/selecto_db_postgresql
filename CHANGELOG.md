@@ -1,6 +1,17 @@
 CHANGES
 =======
 
+V 0.6.0 (unreleased alpha migration)
+----------------------------------
+
+- Integrate the core 0.6 safe/bang configuration API and unified public
+  `%Selecto.Error{code, type, details}`. Unknown external codes stay strings.
+- `rollback/2` aborts the active adapter transaction with its opaque reason;
+  the public `Selecto.rollback/2` returns a normalized error after cleanup.
+- Lazy read failures raise `Selecto.Error` directly.
+- The Hex dependency range now requires core 0.6. See
+  [the migration guide](docs/migration-0.6.md).
+
 V 0.5.0
 -------
 
@@ -96,7 +107,7 @@ V 0.5.0
   server-side (Postgrex cannot encode a name of 64+ bytes, which made every
   statement holding a long literal or identifier refuse).
 - A stream's encode, server, transaction or producer failure, and its
-  receive timeout, raise `Selecto.Error.Refused` typed as the non-stream read
+  receive timeout, raise `Selecto.Error` typed as the non-stream read
   would return it, instead of a RuntimeError quoting the driver's message.
 - Tests: atoms, nil and Decimals after `$` in marker iodata refuse typed.
 - Tests: an integer after `$` in marker iodata refuses typed instead of

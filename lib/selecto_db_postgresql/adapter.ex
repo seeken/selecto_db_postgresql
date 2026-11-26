@@ -223,7 +223,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def normalize_execution_result(result), do: {:ok, normalize_result(result)}
 
   @impl true
-  def normalize_error(%Selecto.Error{} = error), do: error
+  def normalize_error(%Selecto.Error{} = error), do: Selecto.Error.normalize(error)
 
   # Returned errors carry a stable category and PostgreSQL error code, never the
   # server message, detail, hint, SQL text or bound parameters: those can echo
@@ -1059,7 +1059,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
     do: query_postgrex(connection, sql, params, [])
 
   defp read_refusal(%Error{} = error),
-    do: %Selecto.Error{type: error.type, message: error.message, details: error.details}
+    do:
+      Selecto.Error.normalize(%Selecto.Error{
+        type: error.type,
+        message: error.message,
+        details: error.details
+      })
 
   defp execute_within({:pool, pool_ref} = connection, query, params, opts, timeout) do
     if own_pool_reference?(pool_ref) do
@@ -2599,6 +2604,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
         {:error, reason}
     end
   end
+
+  @impl true
+  def rollback(connection, reason), do: Postgrex.rollback(connection, reason)
 
   @impl true
   def transaction(connection, fun, opts \\ [])
@@ -4227,7 +4235,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
             {:halt, state}
 
           {^ref, {:done, {:error, %Selecto.Error{} = refusal}}} ->
-            raise Selecto.Error.Refused, refusal
+            raise Selecto.Error, refusal
 
           # A failure once the stream is returned raises typed: the error
           # the non-stream path returns for it (Selecto.Error.stream_failure/2).
@@ -4247,7 +4255,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
             Selecto.Error.raise_stream_failure!(__MODULE__, {:connection_exit, reason})
         after
           receive_timeout ->
-            raise Selecto.Error.Refused,
+            raise Selecto.Error,
                   Selecto.Error.timeout_error(
                     "Timed out waiting for streamed rows after #{receive_timeout}ms",
                     %{adapter: :postgresql}

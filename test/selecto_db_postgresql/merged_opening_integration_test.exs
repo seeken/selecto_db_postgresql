@@ -88,6 +88,7 @@ defmodule SelectoDBPostgreSQL.MergedOpeningIntegrationTest do
     assert {:error, error} = Adapter.execute(c, "SELECT $1::text", ["café"], selecto_read: true)
 
     assert error == %Selecto.Error{
+             code: :query_rule_not_evaluable,
              type: :query_enforcement,
              message:
                "PostgreSQL the session's client_encoding is not UTF8: parameters would be misread",

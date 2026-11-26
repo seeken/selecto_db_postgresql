@@ -57,7 +57,7 @@ defmodule SelectoDBPostgreSQL.CoreFixesTest do
   end
 
   defp base(conn, domain) do
-    Selecto.configure(domain, Selecto.Runtime.Context.new(Adapter, conn), adapter: Adapter)
+    Selecto.configure!(domain, Selecto.Runtime.Context.new(Adapter, conn), adapter: Adapter)
   end
 
   defp rows(query) do

@@ -15,7 +15,7 @@ defmodule SelectoDBPostgreSQL.GroupingSetsTest do
   end
 
   test "CUBE and GROUPING SETS compile natively with positional orderings" do
-    base = Selecto.configure(domain(), Pg18MockRepo, adapter: Adapter, validate: false)
+    base = Selecto.configure!(domain(), Pg18MockRepo, adapter: Adapter, validate: false)
 
     {sql, _aliases, []} =
       base
@@ -62,7 +62,7 @@ defmodule SelectoDBPostgreSQL.GroupingSetsTest do
       )
 
       domain = put_in(domain(), [:source, :source_table], table)
-      %{base: Selecto.configure(domain, conn, adapter: Adapter, validate: false)}
+      %{base: Selecto.configure!(domain, conn, adapter: Adapter, validate: false)}
     end
 
     test "a cube tells NULL keys from subtotals", %{base: base} do

@@ -276,7 +276,7 @@ defmodule SelectoDBPostgreSQL.Verification.RelationalSemantics do
   defp build_query(connection, {:join, join_type}) when join_type in [:inner, :left] do
     join_type
     |> domain()
-    |> Selecto.configure(connection, adapter: Adapter, validate: false)
+    |> Selecto.configure!(connection, adapter: Adapter, validate: false)
     |> Selecto.join(:semantic_right, type: join_type)
     |> Selecto.select(["id", "semantic_right.label"])
     |> Selecto.order_by([{:asc, "id"}])
@@ -345,7 +345,7 @@ defmodule SelectoDBPostgreSQL.Verification.RelationalSemantics do
   defp base_query(connection) do
     :left
     |> domain()
-    |> Selecto.configure(connection, adapter: Adapter, validate: false)
+    |> Selecto.configure!(connection, adapter: Adapter, validate: false)
   end
 
   @spec domain(join_kind()) :: Selecto.Types.domain()

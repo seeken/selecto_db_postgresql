@@ -84,7 +84,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
       for connection <- [conn, pool] do
         {selecto, frames} =
-          socket_frames(fn -> Selecto.configure(domain(), connection, adapter: Adapter) end)
+          socket_frames(fn -> Selecto.configure!(domain(), connection, adapter: Adapter) end)
 
         assert frames == []
         assert selecto.config.rollup_sort_fix == major < 18
@@ -103,7 +103,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
     test "a textual write describes parameter codecs without a version query", %{conn: conn} do
       table = create_items!(conn)
-      selecto = Selecto.configure(domain(table), conn, adapter: Adapter)
+      selecto = Selecto.configure!(domain(table), conn, adapter: Adapter)
       command = insert!(table, 1)
 
       {result, frames} = socket_frames(fn -> Selecto.Write.execute_unsafe(selecto, command) end)

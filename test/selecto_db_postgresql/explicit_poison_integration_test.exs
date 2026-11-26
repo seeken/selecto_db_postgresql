@@ -201,7 +201,7 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
 
   defp base(c, domain) do
     domain
-    |> Selecto.configure(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
+    |> Selecto.configure!(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
     |> Selecto.with_tenant("t1")
   end
 
@@ -821,7 +821,7 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
 
       read = fn tenant ->
         domain
-        |> Selecto.configure(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
+        |> Selecto.configure!(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
         |> Selecto.with_tenant(tenant)
         |> Selecto.select(["id"])
         |> Selecto.filter({"d", u1})

@@ -307,7 +307,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
   test "postgres rollup uses compatibility wrapper by default" do
     selecto =
       sales_domain()
-      |> Selecto.configure(Pg17MockRepo,
+      |> Selecto.configure!(Pg17MockRepo,
         adapter: SelectoDBPostgreSQL.Adapter,
         validate: false
       )
@@ -325,7 +325,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
   test "postgres 18 disables rollup compatibility wrapper" do
     selecto =
       sales_domain()
-      |> Selecto.configure(Pg18MockRepo, adapter: SelectoDBPostgreSQL.Adapter, validate: false)
+      |> Selecto.configure!(Pg18MockRepo, adapter: SelectoDBPostgreSQL.Adapter, validate: false)
       |> Selecto.select([{:sum, "amount"}])
       |> Selecto.group_by(rollup: ["region"])
       |> Selecto.order_by([{"region", :asc}])
@@ -463,7 +463,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
     started_at = System.monotonic_time(:millisecond)
 
     # Typed as the non-stream path types an exit (a lost connection).
-    refused = assert_raise Selecto.Error.Refused, fn -> Enum.to_list(stream) end
+    refused = assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
     assert refused.type == :connection_error
 
     # Well inside the stream's receive timeout: load must not fail it.

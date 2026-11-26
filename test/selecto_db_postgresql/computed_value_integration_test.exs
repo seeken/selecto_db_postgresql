@@ -65,7 +65,7 @@ defmodule SelectoDBPostgreSQL.ComputedValueIntegrationTest do
       joins: %{}
     }
 
-    Selecto.configure(domain, connection, adapter: Adapter)
+    Selecto.configure!(domain, connection, adapter: Adapter)
   end
 
   test "actual adapter casts and extracts JSON with ordered binds and SQL nulls", %{

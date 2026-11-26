@@ -43,7 +43,7 @@ defmodule SelectoDBPostgreSQL.UnnestIntegrationTest do
       joins: %{}
     }
 
-    %{connection: connection, query: Selecto.configure(domain, connection, adapter: Adapter)}
+    %{connection: connection, query: Selecto.configure!(domain, connection, adapter: Adapter)}
   end
 
   test "unnest value prepares and executes without ordinality", %{

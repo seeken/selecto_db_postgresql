@@ -79,7 +79,9 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
 
   defp p(ctx), do: dom(ctx.t.p, @pf)
   defp r(ctx), do: dom(ctx.t.r, @rf)
-  defp q(ctx, domain), do: Selecto.configure(domain, ctx.conn, adapter: @adapter, validate: false)
+
+  defp q(ctx, domain),
+    do: Selecto.configure!(domain, ctx.conn, adapter: @adapter, validate: false)
 
   defp outcome(query) do
     case Selecto.execute(query) do
@@ -867,7 +869,7 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
     Process.unlink(c)
 
     try do
-      products = fn -> Selecto.configure(p(ctx), c, adapter: @adapter, validate: false) end
+      products = fn -> Selecto.configure!(p(ctx), c, adapter: @adapter, validate: false) end
 
       # Main rebound the text whole; the follow-up head hid the real $k or
       # rebound the literal's. Whichever the session reads, refused typed.
@@ -920,7 +922,7 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
           " AND x.name = $1"
 
       query =
-        Selecto.configure(p(ctx), c, adapter: @adapter, validate: false)
+        Selecto.configure!(p(ctx), c, adapter: @adapter, validate: false)
         |> Selecto.filter({"name", {:!=, "b"}})
         |> Selecto.filter({:exists, frag, ["a"]})
         |> Selecto.select(["name"])
@@ -1089,13 +1091,13 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
              assert_stream_raises_as_execute(read.({:raw_sql_filter, "1 / (id - id) = 1"}))
   end
 
-  # Enumerating a stream raises Selecto.Error.Refused carrying the error the
+  # Enumerating a stream raises Selecto.Error carrying the error the
   # non-stream entry points return for the same failure.
   defp assert_stream_raises_as_execute(read, opts \\ []) do
     assert {:error, %Selecto.Error{} = error} = Selecto.execute(read)
     assert {:ok, stream} = Selecto.execute_stream(read, opts)
 
-    refused = assert_raise Selecto.Error.Refused, fn -> Enum.to_list(stream) end
+    refused = assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
 
     assert {refused.type, refused.message, refused.details} ==
              {error.type, error.message, error.details}

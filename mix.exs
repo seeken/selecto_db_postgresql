@@ -2,7 +2,7 @@ defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
   @selecto_ref "ba6d682912728880912c0dc826d6fff4e64aba3e"
-  @version "0.5.0"
+  @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 
   def project do
@@ -49,7 +49,7 @@ defmodule SelectoDBPostgreSQL.MixProject do
   defp selecto_dep do
     cond do
       System.get_env("SELECTO_HEX_PACKAGE_BUILD") == "1" ->
-        {:selecto, ">= 0.5.0 and < 0.6.0"}
+        {:selecto, ">= 0.6.0 and < 0.7.0"}
 
       use_local_ecosystem?() ->
         {:selecto, path: local_selecto_path()}
@@ -95,7 +95,7 @@ defmodule SelectoDBPostgreSQL.MixProject do
   defp package do
     [
       files:
-        ~w(lib mix.exs README.md CHANGELOG.md LICENSE docs/formal_verification.md .formatter.exs),
+        ~w(lib mix.exs README.md CHANGELOG.md LICENSE docs/formal_verification.md docs/migration-0.6.md .formatter.exs),
       licenses: ["MIT"],
       links: %{
         "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md",
@@ -108,7 +108,13 @@ defmodule SelectoDBPostgreSQL.MixProject do
   defp docs do
     [
       main: "readme",
-      extras: ["README.md", "CHANGELOG.md", "LICENSE", "docs/formal_verification.md"]
+      extras: [
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "docs/formal_verification.md",
+        "docs/migration-0.6.md"
+      ]
     ]
   end
 end

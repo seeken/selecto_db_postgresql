@@ -17,7 +17,7 @@ defmodule SelectoDBPostgreSQL.OuterJoinsTest do
     {sql, params, _} =
       %{type: :right, alias: "buyer_row"}
       |> domain("oj_orders", "oj_customers")
-      |> Selecto.configure(Pg18MockRepo, adapter: Adapter, validate: false)
+      |> Selecto.configure!(Pg18MockRepo, adapter: Adapter, validate: false)
       |> Selecto.select(["id", "customer.name"])
       |> Selecto.gen_sql([])
       |> then(fn {sql, aliases, params} -> {sql, params, aliases} end)
@@ -67,7 +67,7 @@ defmodule SelectoDBPostgreSQL.OuterJoinsTest do
 
     assert {:ok, {rows, _columns, _aliases}} =
              domain
-             |> Selecto.configure(ctx.conn, adapter: Adapter, validate: false)
+             |> Selecto.configure!(ctx.conn, adapter: Adapter, validate: false)
              |> Selecto.select(["id", "customer.name"])
              |> Selecto.execute(analyze_complexity: false)
 

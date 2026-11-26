@@ -148,7 +148,7 @@ defmodule SelectoDBPostgreSQL.ExplicitOperatorIntegrationTest do
 
       joined =
         domain
-        |> Selecto.configure(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
+        |> Selecto.configure!(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
         |> Selecto.with_tenant("t1")
         |> Selecto.select(["id", "par.id"])
         |> Selecto.order_by(["id"])
@@ -164,7 +164,7 @@ defmodule SelectoDBPostgreSQL.ExplicitOperatorIntegrationTest do
       for {left, right} <- [{"code", "tt"}, {"tt", "code"}] do
         result =
           par
-          |> Selecto.configure(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
+          |> Selecto.configure!(c, adapter: Adapter, validate: false, rollup_sort_fix: false)
           |> Selecto.with_tenant("t1")
           |> Selecto.select(["id"])
           |> Selecto.filter({left, {:ref, right}})

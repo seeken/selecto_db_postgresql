@@ -50,7 +50,7 @@ defmodule SelectoDBPostgreSQL.PoolConfigureIntegrationTest do
     on_exit(fn -> Selecto.ConnectionPool.stop_pool(pool_ref) end)
     pool = {:pool, pool_ref}
 
-    selecto = Selecto.configure(domain(items), pool, adapter: Adapter)
+    selecto = Selecto.configure!(domain(items), pool, adapter: Adapter)
 
     assert selecto.connection == pool
     assert selecto.runtime.connection == pool
@@ -59,14 +59,14 @@ defmodule SelectoDBPostgreSQL.PoolConfigureIntegrationTest do
     assert_executes(selecto)
 
     assert_executes(
-      Selecto.configure(domain(items), pool, adapter: Adapter, rollup_sort_fix: false)
+      Selecto.configure!(domain(items), pool, adapter: Adapter, rollup_sort_fix: false)
     )
   end
 
   test "pool: true starts a managed pool and executes on it",
        %{items: items, rollup_sort_fix: rollup_sort_fix} do
     selecto =
-      Selecto.configure(domain(items), ConnectionOptions.options(),
+      Selecto.configure!(domain(items), ConnectionOptions.options(),
         adapter: Adapter,
         pool: true,
         pool_options: [pool_size: 2, max_overflow: 0]

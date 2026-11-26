@@ -89,7 +89,7 @@ defmodule SelectoDBPostgreSQL.UnusedJoinIntegrationTest do
     }
   end
 
-  defp q(ctx), do: Selecto.configure(domain(), ctx.conn, adapter: Adapter, validate: false)
+  defp q(ctx), do: Selecto.configure!(domain(), ctx.conn, adapter: Adapter, validate: false)
 
   defp outcome(query) do
     case Selecto.execute(query) do

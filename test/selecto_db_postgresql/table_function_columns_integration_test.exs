@@ -50,7 +50,7 @@ defmodule SelectoDBPostgreSQL.TableFunctionColumnsIntegrationTest do
       joins: %{}
     }
 
-    %{conn: conn, domain: domain, base: Selecto.configure(domain, conn, adapter: Adapter)}
+    %{conn: conn, domain: domain, base: Selecto.configure!(domain, conn, adapter: Adapter)}
   end
 
   for {function, argument, expected} <- [
@@ -135,7 +135,7 @@ defmodule SelectoDBPostgreSQL.TableFunctionColumnsIntegrationTest do
     query =
       domain
       |> Map.put(:functions, functions)
-      |> Selecto.configure(conn, adapter: Adapter)
+      |> Selecto.configure!(conn, adapter: Adapter)
       |> Selecto.lateral_join(:cross, Selecto.udf_table("pairs", []), "f")
       |> Selecto.select(["id", "f.key", "f.value"])
 

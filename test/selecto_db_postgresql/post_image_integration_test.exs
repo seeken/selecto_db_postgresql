@@ -381,7 +381,7 @@ defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
 
     query =
       domain
-      |> Selecto.configure(c, adapter: Adapter, validate: false)
+      |> Selecto.configure!(c, adapter: Adapter, validate: false)
       |> Selecto.with_tenant("t1")
       |> Selecto.with_lateral(:lat)
       |> Selecto.select(["id", "lat.s"])

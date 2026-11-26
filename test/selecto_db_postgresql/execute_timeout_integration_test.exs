@@ -332,7 +332,7 @@ defmodule SelectoDBPostgreSQL.ExecuteTimeoutIntegrationTest do
     }
 
     # The fixed rollup setting keeps configure from querying the server.
-    Selecto.configure(domain, connection, adapter: adapter, rollup_sort_fix: false)
+    Selecto.configure!(domain, connection, adapter: adapter, rollup_sort_fix: false)
     |> Selecto.select(["id", "name", "price", "added_at"])
     |> Selecto.filter({"id", {:gt, 0}})
     |> Selecto.order_by(["id"])

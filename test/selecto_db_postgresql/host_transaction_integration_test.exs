@@ -386,7 +386,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
         joins: %{}
       }
 
-      selecto = Selecto.configure(domain, c, adapter: Adapter, validate: false)
+      selecto = Selecto.configure!(domain, c, adapter: Adapter, validate: false)
 
       assert {:error, _} =
                Selecto.transaction(selecto, fn tx ->
@@ -563,7 +563,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
 
       left =
         domain
-        |> Selecto.configure(ctx.connection, adapter: Adapter, validate: false)
+        |> Selecto.configure!(ctx.connection, adapter: Adapter, validate: false)
         |> Selecto.select(["id"])
 
       assert {:ok, {rows, _, _}} = left |> Selecto.union(left) |> Selecto.execute()
@@ -592,7 +592,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
 
       read = fn extra ->
         domain
-        |> Selecto.configure(c, adapter: Adapter, validate: false)
+        |> Selecto.configure!(c, adapter: Adapter, validate: false)
         |> Selecto.with_tenant("t1")
         |> Selecto.select(["id", extra])
         |> Selecto.order_by("id")
@@ -688,7 +688,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
 
     defp enc_read(c, table) do
       enc_domain(table)
-      |> Selecto.configure(c, adapter: Adapter, validate: false)
+      |> Selecto.configure!(c, adapter: Adapter, validate: false)
       |> Selecto.with_tenant("café")
       |> Selecto.select(["id", "note"])
       |> Selecto.execute()
@@ -859,7 +859,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
         schemas: %{},
         joins: %{}
       }
-      |> Selecto.configure(ctx.connection, adapter: Adapter, validate: false)
+      |> Selecto.configure!(ctx.connection, adapter: Adapter, validate: false)
       |> Selecto.select(["id", "x"])
       |> Selecto.order_by(["id"])
       |> Selecto.limit(1)
@@ -894,7 +894,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
         schemas: %{},
         joins: %{}
       }
-      |> Selecto.configure(ctx.connection, adapter: Adapter, validate: false)
+      |> Selecto.configure!(ctx.connection, adapter: Adapter, validate: false)
       |> Selecto.select(["id", "x"])
       |> Selecto.order_by(["id"])
       |> Selecto.limit(1)

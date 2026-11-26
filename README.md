@@ -1,5 +1,7 @@
 # SelectoDBPostgreSQL
 
+The unreleased native API migration is documented in [the migration guide](docs/migration-0.6.md).
+
 PostgreSQL adapter package for the Selecto ecosystem.
 
 This package provides `SelectoDBPostgreSQL.Adapter`, an external adapter module
@@ -10,8 +12,8 @@ for using Selecto against PostgreSQL via `postgrex`.
 ```elixir
 def deps do
   [
-    {:selecto, ">= 0.5.0 and < 0.6.0"},
-    {:selecto_db_postgresql, ">= 0.5.0 and < 0.6.0"}
+    {:selecto, ">= 0.6.0 and < 0.7.0"},
+    {:selecto_db_postgresql, ">= 0.6.0 and < 0.7.0"}
   ]
 end
 ```
@@ -52,7 +54,7 @@ Pass the adapter explicitly when configuring Selecto:
 
 ```elixir
 selecto =
-  Selecto.configure(domain, pg_opts,
+  Selecto.configure!(domain, pg_opts,
     adapter: SelectoDBPostgreSQL.Adapter
   )
 ```

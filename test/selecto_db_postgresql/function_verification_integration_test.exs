@@ -101,7 +101,7 @@ defmodule SelectoDBPostgreSQL.FunctionVerificationIntegrationTest do
 
   test "builds deterministic registry-wide connected evidence", %{connection: connection} do
     selecto =
-      Selecto.configure(verification_domain(), connection,
+      Selecto.configure!(verification_domain(), connection,
         adapter: Adapter,
         validate: false
       )

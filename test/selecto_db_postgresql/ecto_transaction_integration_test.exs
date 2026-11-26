@@ -78,7 +78,7 @@ defmodule SelectoDBPostgreSQL.EctoTransactionIntegrationTest do
 
   defp read(repo, table) do
     domain(table)
-    |> Selecto.configure(repo, adapter: Adapter, validate: false)
+    |> Selecto.configure!(repo, adapter: Adapter, validate: false)
     |> Selecto.select(["id"])
     |> Selecto.order_by(["id"])
     |> Selecto.execute()
