@@ -2621,9 +2621,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
         catch
           :exit, reason ->
             {:error,
-             Selecto.Error.connection_error("PostgreSQL connection pool exited", %{
-               exit_reason: reason
-             })}
+             Selecto.Error.connection_error(
+               "PostgreSQL connection pool exited",
+               Selecto.Error.exit_details(reason)
+             )}
         end
 
       {:error, reason} ->
@@ -2687,9 +2688,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
   catch
     :exit, reason ->
       {:error,
-       Selecto.Error.connection_error("PostgreSQL connection pool exited", %{
-         exit_reason: reason
-       })}
+       Selecto.Error.connection_error(
+         "PostgreSQL connection pool exited",
+         Selecto.Error.exit_details(reason)
+       )}
   end
 
   defp run_ecto_transaction(repo, fun, opts) do
@@ -3644,9 +3646,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
     catch
       :exit, reason ->
         {:error,
-         Selecto.Error.connection_error("PostgreSQL connection pool exited", %{
-           exit_reason: reason
-         })}
+         Selecto.Error.connection_error(
+           "PostgreSQL connection pool exited",
+           Selecto.Error.exit_details(reason)
+         )}
     end
   end
 
