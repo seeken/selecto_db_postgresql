@@ -329,16 +329,27 @@ defmodule SelectoDBPostgreSQL.Adapter do
       not read_deadline_setting_valid?() ->
         {:error, {:invalid_configuration, :read_deadline}}
 
-      Keyword.get(opts, :raw_jsonb, false) not in [true, false] ->
+      true ->
+        connect_with_jsonb_options(opts)
+    end
+  end
+
+  def connect(_other),
+    do: {:error, {:invalid_connection_options, :expected_options_or_connection}}
+
+  defp connect_with_jsonb_options(opts) do
+    raw_jsonb? = Keyword.get(opts, :raw_jsonb, false)
+    types = Keyword.get(opts, :types, SelectoDBPostgreSQL.RawJSONBTypes)
+
+    cond do
+      raw_jsonb? not in [true, false] ->
         {:error, {:invalid_connection_options, :raw_jsonb}}
 
-      Keyword.get(opts, :raw_jsonb, false) and
-          Keyword.get(opts, :types, SelectoDBPostgreSQL.RawJSONBTypes) !=
-            SelectoDBPostgreSQL.RawJSONBTypes ->
+      raw_jsonb? and types != SelectoDBPostgreSQL.RawJSONBTypes ->
         {:error, {:invalid_connection_options, :raw_jsonb_types_conflict}}
 
       true ->
-        {raw_jsonb?, opts} = Keyword.pop(opts, :raw_jsonb, false)
+        opts = Keyword.delete(opts, :raw_jsonb)
 
         opts =
           if raw_jsonb?,
@@ -348,9 +359,6 @@ defmodule SelectoDBPostgreSQL.Adapter do
         connect_postgrex(opts)
     end
   end
-
-  def connect(_other),
-    do: {:error, {:invalid_connection_options, :expected_options_or_connection}}
 
   @impl true
   def disconnect(connection) when is_pid(connection) do
@@ -817,13 +825,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
     case guard.("SELECT " <> @encoding_column <> columns, params) do
       {:ok, %{rows: [[encoding | rest]]}} ->
-        with :ok <- utf8(encoding) do
-          case rest do
-            [prior, _armed] when is_binary(prior) -> {:ok, prior}
-            [] -> {:ok, nil}
-            _unreadable -> {:error, read_refusal(session_unreadable())}
-          end
-        end
+        with :ok <- utf8(encoding), do: prior_read_deadline(rest)
 
       {:error, _} = error ->
         error
@@ -832,6 +834,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
         {:error, read_refusal(session_unreadable())}
     end
   end
+
+  defp prior_read_deadline([prior, _armed]) when is_binary(prior), do: {:ok, prior}
+  defp prior_read_deadline([]), do: {:ok, nil}
+  defp prior_read_deadline(_unreadable), do: {:error, read_refusal(session_unreadable())}
 
   defp restore_deadline(_guard, nil), do: :ok
 
@@ -1385,10 +1391,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def execute_write_unsafe(connection, %Command{} = command, opts) do
     with :ok <- validate_write_command(command) do
       with_write_transaction(connection, opts, fn transactional_connection, opts ->
-        with {:ok, result} <- execute_write_command(transactional_connection, command, opts),
-             :ok <- invoke_committed_effect_sink(transactional_connection, result, command, opts) do
-          {:ok, result}
-        end
+        execute_command_with_effects(transactional_connection, command, opts)
       end)
     end
   end
@@ -1396,30 +1399,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def execute_write_unsafe(connection, %Batch{} = batch, opts) do
     with :ok <- validate_write_batch(batch) do
       with_write_transaction(connection, opts, fn transactional_connection, opts ->
-        batch.commands
-        |> Enum.reduce_while({:ok, []}, fn command, {:ok, results} ->
-          case execute_write_command(transactional_connection, command, opts) do
-            {:ok, result} -> {:cont, {:ok, [result | results]}}
-            {:error, %Error{} = error} -> {:halt, {:error, error}}
-          end
-        end)
-        |> case do
-          {:ok, results} ->
-            results = Enum.reverse(results)
-
-            with :ok <-
-                   invoke_committed_effect_sink(
-                     transactional_connection,
-                     results,
-                     batch,
-                     opts
-                   ) do
-              {:ok, results}
-            end
-
-          {:error, error} ->
-            {:error, error}
-        end
+        execute_batch_with_effects(transactional_connection, batch, opts)
       end)
     end
   end
@@ -1429,15 +1409,53 @@ defmodule SelectoDBPostgreSQL.Adapter do
       server_major = graph_server_major(connection, opts)
 
       with_write_transaction(connection, opts, fn transactional_connection, opts ->
-        with {:ok, result} <- execute_graph(transactional_connection, graph, server_major, opts),
-             :ok <- invoke_committed_effect_sink(transactional_connection, result, graph, opts) do
-          {:ok, result}
-        end
+        execute_graph_with_effects(transactional_connection, graph, server_major, opts)
       end)
     end
   end
 
   def execute_write_unsafe(_connection, command, _opts), do: invalid_write_input(command)
+
+  defp execute_command_with_effects(connection, command, opts) do
+    with {:ok, result} <- execute_write_command(connection, command, opts),
+         :ok <- invoke_committed_effect_sink(connection, result, command, opts) do
+      {:ok, result}
+    end
+  end
+
+  defp execute_batch_with_effects(transactional_connection, batch, opts) do
+    batch.commands
+    |> Enum.reduce_while({:ok, []}, fn command, {:ok, results} ->
+      case execute_write_command(transactional_connection, command, opts) do
+        {:ok, result} -> {:cont, {:ok, [result | results]}}
+        {:error, %Error{} = error} -> {:halt, {:error, error}}
+      end
+    end)
+    |> case do
+      {:ok, results} ->
+        results = Enum.reverse(results)
+
+        with :ok <-
+               invoke_committed_effect_sink(
+                 transactional_connection,
+                 results,
+                 batch,
+                 opts
+               ) do
+          {:ok, results}
+        end
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp execute_graph_with_effects(connection, graph, server_major, opts) do
+    with {:ok, result} <- execute_graph(connection, graph, server_major, opts),
+         :ok <- invoke_committed_effect_sink(connection, result, graph, opts) do
+      {:ok, result}
+    end
+  end
 
   @doc """
   Executes a governed prepared write.
@@ -1920,7 +1938,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
         results =
           Map.merge(
             results,
-            Map.new(node_results, fn {row_id, result} -> {{node.id, row_id}, result} end)
+            graph_node_results(node.id, node_results)
           )
 
         {:cont,
@@ -1950,6 +1968,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
         error
     end
   end
+
+  defp graph_node_results(node_id, results),
+    do: Map.new(results, fn {row_id, result} -> {{node_id, row_id}, result} end)
 
   defp execute_graph_node(connection, node, server_major, opts) do
     if GraphCompiler.merge_eligible?(node, server_major) do
@@ -2220,19 +2241,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def execute_raw(connection, query, params) do
     cond do
       match?({:pool, _}, connection) ->
-        case execute_statement(connection, query, params, prepared: false) do
-          {:ok, result} -> {:ok, result}
-          {:error, reason} -> {:error, Selecto.Error.from_reason(reason)}
-        end
+        execute_raw_statement(connection, query, params, prepared: false)
 
       is_atom(connection) and ecto_repo?(connection) ->
         execute_ecto_query(connection, query, params)
 
       valid_postgrex_connection?(connection) ->
-        case execute_statement(connection, query, params, []) do
-          {:ok, result} -> {:ok, result}
-          {:error, reason} -> {:error, Selecto.Error.from_reason(reason)}
-        end
+        execute_raw_statement(connection, query, params, [])
 
       true ->
         {:error,
@@ -2243,6 +2258,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
   rescue
     e ->
       {:error, Selecto.Error.from_reason(e)}
+  end
+
+  defp execute_raw_statement(connection, query, params, opts) do
+    case execute_statement(connection, query, params, opts) do
+      {:ok, result} -> {:ok, result}
+      {:error, reason} -> {:error, Selecto.Error.from_reason(reason)}
+    end
   end
 
   @impl true
@@ -2407,18 +2429,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
                include_associations,
                expand
              ) do
-        column_metadata =
-          Enum.into(columns, %{}, fn column ->
-            {column.column_name,
-             %{
-               type: Map.get(field_types, column.column_name),
-               nullable: column.is_nullable == "YES",
-               default: column.column_default,
-               max_length: column.character_maximum_length,
-               precision: column.numeric_precision,
-               scale: column.numeric_scale
-             }}
-          end)
+        column_metadata = table_column_metadata(columns, field_types)
 
         {:ok,
          %{
@@ -2433,6 +2444,20 @@ defmodule SelectoDBPostgreSQL.Adapter do
          }}
       end
     end
+  end
+
+  defp table_column_metadata(columns, field_types) do
+    Map.new(columns, fn column ->
+      {column.column_name,
+       %{
+         type: Map.get(field_types, column.column_name),
+         nullable: column.is_nullable == "YES",
+         default: column.column_default,
+         max_length: column.character_maximum_length,
+         precision: column.numeric_precision,
+         scale: column.numeric_scale
+       }}
+    end)
   end
 
   defp table_associations(
@@ -2695,22 +2720,26 @@ defmodule SelectoDBPostgreSQL.Adapter do
               connection_config: connection_config
             ]
 
-            case Selecto.ConnectionPool.start_manager(manager_opts) do
-              {:ok, manager_pid, :started} ->
-                Selecto.ConnectionPool.build_pool_ref_from_manager(manager_pid)
-
-              {:ok, manager_pid, :existing} ->
-                if started_new_pool?, do: GenServer.stop(pool_pid)
-                Selecto.ConnectionPool.build_pool_ref_from_manager(manager_pid)
-
-              {:error, reason} ->
-                if started_new_pool?, do: GenServer.stop(pool_pid)
-                {:error, reason}
-            end
+            start_pool_manager(manager_opts, pool_pid, started_new_pool?)
 
           {:error, reason} ->
             {:error, reason}
         end
+    end
+  end
+
+  defp start_pool_manager(manager_opts, pool_pid, started_new_pool?) do
+    case Selecto.ConnectionPool.start_manager(manager_opts) do
+      {:ok, manager_pid, :started} ->
+        Selecto.ConnectionPool.build_pool_ref_from_manager(manager_pid)
+
+      {:ok, manager_pid, :existing} ->
+        if started_new_pool?, do: GenServer.stop(pool_pid)
+        Selecto.ConnectionPool.build_pool_ref_from_manager(manager_pid)
+
+      {:error, reason} ->
+        if started_new_pool?, do: GenServer.stop(pool_pid)
+        {:error, reason}
     end
   end
 
@@ -2939,17 +2968,21 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp cached_query(connection, statement, params, opts) do
     case Postgrex.query(connection, statement, params, opts) do
       {:error, %Postgrex.Error{postgres: %{pg_code: code} = postgres}} = error ->
-        with true <- Keyword.has_key?(opts, :cache_statement),
-             retry when retry != :stands <- invalidated(code, postgres),
-             true <- retryable?(connection) do
-          retry_opts = if retry == :unnamed, do: unnamed(opts), else: opts
-          Postgrex.query(connection, statement, params, retry_opts)
-        else
-          _stands -> error
-        end
+        retry_invalidated_query(connection, statement, params, opts, {code, postgres}, error)
 
       result ->
         result
+    end
+  end
+
+  defp retry_invalidated_query(connection, statement, params, opts, {code, postgres}, error) do
+    with true <- Keyword.has_key?(opts, :cache_statement),
+         retry when retry != :stands <- invalidated(code, postgres),
+         true <- retryable?(connection) do
+      retry_opts = if retry == :unnamed, do: unnamed(opts), else: opts
+      Postgrex.query(connection, statement, params, retry_opts)
+    else
+      _stands -> error
     end
   end
 
@@ -3046,27 +3079,24 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp prepare_function_probe(connection, statement, opts) do
     with {:ok, target} <- function_probe_target(connection) do
       DBConnection.run(target, fn checked_out_connection ->
-        case Postgrex.prepare(checked_out_connection, "", statement, opts) do
-          {:ok, query} ->
-            probe = %{
-              columns: query.columns || [],
-              result_oids: query.result_oids || []
-            }
-
-            case Postgrex.close(checked_out_connection, query, opts) do
-              :ok -> {:ok, probe}
-              {:error, reason} -> {:error, reason}
-            end
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+        describe_function_probe(checked_out_connection, statement, opts)
       end)
     end
   rescue
     exception -> {:error, {:probe_exception, exception.__struct__}}
   catch
     :exit, _reason -> {:error, :probe_connection_exit}
+  end
+
+  defp describe_function_probe(connection, statement, opts) do
+    with {:ok, query} <- Postgrex.prepare(connection, "", statement, opts) do
+      probe = %{columns: query.columns || [], result_oids: query.result_oids || []}
+
+      case Postgrex.close(connection, query, opts) do
+        :ok -> {:ok, probe}
+        {:error, reason} -> {:error, reason}
+      end
+    end
   end
 
   defp function_probe_target({:pool, pool_ref}), do: resolve_live_pool_pid(pool_ref)
@@ -3319,41 +3349,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
         junction_tables
         |> Enum.filter(fn junction -> table_name in junction.tables end)
         |> Enum.flat_map(fn junction ->
-          {this_foreign_keys, other_foreign_keys} =
-            Enum.split_with(junction.foreign_keys, fn foreign_key ->
-              foreign_key.foreign_table_name == table_name
-            end)
-
-          Enum.map(other_foreign_keys, fn other_foreign_key ->
-            association_name = Identifier.to_atom!(other_foreign_key.foreign_table_name)
-            related_module_name = table_name_to_module(other_foreign_key.foreign_table_name)
-
-            owner_foreign_key =
-              case this_foreign_keys do
-                [foreign_key | _] -> foreign_key.column_name
-                _ -> primary_key_field
-              end
-
-            {association_name,
-             %{
-               type: :many_to_many,
-               association_type: :many_to_many,
-               related_schema: related_module_name,
-               related_module_name: related_module_name,
-               related_table: other_foreign_key.foreign_table_name,
-               queryable: Identifier.to_atom!(other_foreign_key.foreign_table_name),
-               field: association_name,
-               owner_key: primary_key_field,
-               related_key: other_foreign_key.foreign_column_name,
-               join_type: :left,
-               is_through: false,
-               join_through: junction.table,
-               join_keys: [
-                 {owner_foreign_key, primary_key_field},
-                 {other_foreign_key.column_name, other_foreign_key.foreign_column_name}
-               ]
-             }}
-          end)
+          junction_associations(junction, table_name, primary_key_field)
         end)
         |> Enum.into(%{})
 
@@ -3361,19 +3357,61 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
+  defp junction_associations(junction, table_name, primary_key_field) do
+    {this_foreign_keys, other_foreign_keys} =
+      Enum.split_with(junction.foreign_keys, fn foreign_key ->
+        foreign_key.foreign_table_name == table_name
+      end)
+
+    owner_foreign_key =
+      case this_foreign_keys do
+        [foreign_key | _] -> foreign_key.column_name
+        _ -> primary_key_field
+      end
+
+    Enum.map(other_foreign_keys, fn other_foreign_key ->
+      association_name = Identifier.to_atom!(other_foreign_key.foreign_table_name)
+      related_module_name = table_name_to_module(other_foreign_key.foreign_table_name)
+
+      {association_name,
+       %{
+         type: :many_to_many,
+         association_type: :many_to_many,
+         related_schema: related_module_name,
+         related_module_name: related_module_name,
+         related_table: other_foreign_key.foreign_table_name,
+         queryable: Identifier.to_atom!(other_foreign_key.foreign_table_name),
+         field: association_name,
+         owner_key: primary_key_field,
+         related_key: other_foreign_key.foreign_column_name,
+         join_type: :left,
+         is_through: false,
+         join_through: junction.table,
+         join_keys: [
+           {owner_foreign_key, primary_key_field},
+           {other_foreign_key.column_name, other_foreign_key.foreign_column_name}
+         ]
+       }}
+    end)
+  end
+
   defp detect_junction_tables(connection, schema) do
     with {:ok, tables} <- list_tables(connection, schema: schema) do
       Enum.reduce_while(tables, {:ok, []}, fn table, {:ok, junction_tables} ->
-        case analyze_junction_table(connection, table, schema) do
-          {:ok, junction_table} -> {:cont, {:ok, [junction_table | junction_tables]}}
-          {:error, :not_junction_table} -> {:cont, {:ok, junction_tables}}
-          {:error, reason} -> {:halt, {:error, {:junction_introspection_failed, table, reason}}}
-        end
+        collect_junction_table(connection, table, schema, junction_tables)
       end)
       |> case do
         {:ok, junction_tables} -> {:ok, Enum.reverse(junction_tables)}
         {:error, _reason} = error -> error
       end
+    end
+  end
+
+  defp collect_junction_table(connection, table, schema, junction_tables) do
+    case analyze_junction_table(connection, table, schema) do
+      {:ok, junction_table} -> {:cont, {:ok, [junction_table | junction_tables]}}
+      {:error, :not_junction_table} -> {:cont, {:ok, junction_tables}}
+      {:error, reason} -> {:halt, {:error, {:junction_introspection_failed, table, reason}}}
     end
   end
 
@@ -3764,13 +3802,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
         case result do
           {:ok, _} = ok ->
-            case query.("RELEASE SAVEPOINT #{name}") do
-              {:ok, _} ->
-                ok
-
-              {:error, reason} ->
-                undo_savepoint(query, name, {:error, write_error(:transaction_failed, reason)})
-            end
+            release_savepoint(query, name, ok)
 
           error ->
             undo_savepoint(query, name, error)
@@ -3778,6 +3810,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
       {:error, reason} ->
         {:error, write_error(:transaction_failed, reason)}
+    end
+  end
+
+  defp release_savepoint(query, name, result) do
+    case query.("RELEASE SAVEPOINT #{name}") do
+      {:ok, _} ->
+        result
+
+      {:error, reason} ->
+        undo_savepoint(query, name, {:error, write_error(:transaction_failed, reason)})
     end
   end
 
@@ -3815,9 +3857,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       DBConnection.run(
         connection,
         fn checked_out ->
-          if DBConnection.status(checked_out) == :idle,
-            do: with_postgres_transaction(checked_out, opts, fun),
-            else: {:error, unowned_transaction()}
+          with_idle_postgres_transaction(checked_out, opts, fun)
         end,
         Keyword.take(opts, [:timeout, :deadline, :queue_target, :queue_interval])
       )
@@ -3826,6 +3866,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   catch
     :exit, reason -> {:error, write_error(:transaction_failed, {:connection_exit, reason})}
+  end
+
+  defp with_idle_postgres_transaction(connection, opts, fun) do
+    if DBConnection.status(connection) == :idle,
+      do: with_postgres_transaction(connection, opts, fun),
+      else: {:error, unowned_transaction()}
   end
 
   defp with_ecto_transaction(repo, opts, fun) do
@@ -3846,16 +3892,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
       if module_exports?(repo, :checkout, 1) do
         repo.checkout(
           fn ->
-            if ecto_in_transaction?(repo),
-              do: with_savepoint(&safe_ecto_query(repo, &1), fn -> fun.(repo) end),
-              else: managed_ecto_transaction(repo, transaction_opts, fun)
+            join_or_open_ecto_transaction(repo, transaction_opts, fun, ecto_in_transaction?(repo))
           end,
           Keyword.take(opts, [:timeout])
         )
       else
-        if module_exports?(repo, :in_transaction?, 0) and repo.in_transaction?(),
-          do: with_savepoint(&safe_ecto_query(repo, &1), fn -> fun.(repo) end),
-          else: managed_ecto_transaction(repo, transaction_opts, fun)
+        join_or_open_ecto_transaction(
+          repo,
+          transaction_opts,
+          fun,
+          module_exports?(repo, :in_transaction?, 0) and repo.in_transaction?()
+        )
       end
 
     case transaction_result do
@@ -3866,6 +3913,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   rescue
     exception ->
       {:error, write_error(:transaction_failed, exception)}
+  end
+
+  defp join_or_open_ecto_transaction(repo, transaction_opts, fun, in_transaction?) do
+    if in_transaction?,
+      do: with_savepoint(&safe_ecto_query(repo, &1), fn -> fun.(repo) end),
+      else: managed_ecto_transaction(repo, transaction_opts, fun)
   end
 
   defp managed_ecto_transaction(repo, transaction_opts, fun) do
@@ -4124,13 +4177,59 @@ defmodule SelectoDBPostgreSQL.Adapter do
       if in_transaction? do
         {:error, stream_in_transaction()}
       else
-        case guard.("SELECT " <> @encoding_column, []) do
-          {:ok, %{rows: [[encoding]]}} -> utf8(encoding)
-          {:error, _} = error -> error
-          _unreadable -> {:error, read_refusal(session_unreadable())}
-        end
+        stream_session_encoding(guard)
       end
     end)
+  end
+
+  defp stream_session_encoding(guard) do
+    case guard.("SELECT " <> @encoding_column, []) do
+      {:ok, %{rows: [[encoding]]}} -> utf8(encoding)
+      {:error, _} = error -> error
+      _unreadable -> {:error, read_refusal(session_unreadable())}
+    end
+  end
+
+  defp produce_postgrex_chunks(conn, query, params, opts, stream_timeout, max_rows, send_chunk) do
+    # A Selecto read streams in a transaction of its own, opened as a
+    # framed read is (open_read/3): READ ONLY unless it locks rows, and
+    # client_encoding checked on the connection the stream got. The
+    # transaction ends with the stream.
+    read? = Keyword.get(opts, :selecto_read_stream) == true
+
+    read_only? =
+      Keyword.get(opts, :selecto_read_kind) != :generated or read_only?(query)
+
+    own_stream_transaction(conn, stream_timeout, fn tx_conn ->
+      if read? do
+        open_stream_read(tx_conn, read_only?)
+      end
+
+      try do
+        tx_conn
+        |> Postgrex.stream(query, params, max_rows: max_rows)
+        |> Enum.each(fn %Postgrex.Result{rows: rows, columns: columns} ->
+          send_chunk.(rows, columns)
+        end)
+      rescue
+        error in Postgrex.Error ->
+          if match?(%{postgres: %{code: :read_only_sql_transaction}}, error),
+            do: Postgrex.rollback(tx_conn, read_refusal(read_wrote())),
+            else: reraise(error, __STACKTRACE__)
+      end
+    end)
+  end
+
+  defp open_stream_read(connection, read_only?) do
+    guard = &guard_statement(connection, &1, &2)
+    plan = %{parameters: fn -> Postgrex.parameters(connection) end}
+
+    with :ok <- session_encoding(guard, plan),
+         :ok <- open_read(guard, read_only?, nil) do
+      :ok
+    else
+      {:error, reason} -> Postgrex.rollback(connection, reason)
+    end
   end
 
   defp build_postgrex_cursor_stream(conn, query, params, opts) do
@@ -4142,41 +4241,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
     producer =
       Keyword.get(opts, :stream_producer, fn send_chunk ->
-        # A Selecto read streams in a transaction of its own, opened as a
-        # framed read is (open_read/3): READ ONLY unless it locks rows, and
-        # client_encoding checked on the connection the stream got. The
-        # transaction ends with the stream.
-        read? = Keyword.get(opts, :selecto_read_stream) == true
-
-        read_only? =
-          Keyword.get(opts, :selecto_read_kind) != :generated or read_only?(query)
-
-        own_stream_transaction(conn, stream_timeout, fn tx_conn ->
-          if read? do
-            guard = &guard_statement(tx_conn, &1, &2)
-            plan = %{parameters: fn -> Postgrex.parameters(tx_conn) end}
-
-            with :ok <- session_encoding(guard, plan),
-                 :ok <- open_read(guard, read_only?, nil) do
-              :ok
-            else
-              {:error, reason} -> Postgrex.rollback(tx_conn, reason)
-            end
-          end
-
-          try do
-            tx_conn
-            |> Postgrex.stream(query, params, max_rows: max_rows)
-            |> Enum.each(fn %Postgrex.Result{rows: rows, columns: columns} ->
-              send_chunk.(rows, columns)
-            end)
-          rescue
-            error in Postgrex.Error ->
-              if match?(%{postgres: %{code: :read_only_sql_transaction}}, error),
-                do: Postgrex.rollback(tx_conn, read_refusal(read_wrote())),
-                else: reraise(error, __STACKTRACE__)
-          end
-        end)
+        produce_postgrex_chunks(conn, query, params, opts, stream_timeout, max_rows, send_chunk)
       end)
 
     Stream.resource(

@@ -122,17 +122,14 @@ defmodule Mix.Tasks.Selecto.Bench do
     )
 
     Enum.each(jobs, fn {name, fun} ->
-      {micros, _result} =
-        :timer.tc(fn ->
-          for _ <- 1..iterations do
-            fun.()
-          end
-        end)
+      {micros, _result} = :timer.tc(fn -> repeat_job(fun, iterations) end)
 
       avg_ms = micros / iterations / 1_000
       Mix.shell().info("#{String.pad_trailing(name, 24)} #{Float.round(avg_ms, 3)} ms avg")
     end)
   end
+
+  defp repeat_job(fun, iterations), do: for(_ <- 1..iterations, do: fun.())
 
   defp selected_scenarios("all"), do: [:simple, :joined]
   defp selected_scenarios("simple"), do: [:simple]
