@@ -2606,6 +2606,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @impl true
+  @spec rollback(term(), term()) :: no_return()
   def rollback(connection, reason), do: Postgrex.rollback(connection, reason)
 
   @impl true
