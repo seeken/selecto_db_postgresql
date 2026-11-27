@@ -492,7 +492,9 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
             connection
             |> Postgrex.stream(
               "SELECT id, tenant_id, note FROM #{ctx.table} WHERE tenant_id = 1",
-              [], max_rows: 1)
+              [],
+              max_rows: 1
+            )
             |> Enum.each(consume)
           end)
         end,
