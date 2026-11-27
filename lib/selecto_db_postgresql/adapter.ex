@@ -1131,9 +1131,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   # Whether the calling process holds the repository's connection, and the
   # repository's configured query timeout (Ecto's default is DBConnection's).
+  # A direct call through a locally bound literal still lets the compiler
+  # resolve the optional module. Capture it at runtime instead.
   defp ecto_execution_context(repo) do
     ecto_adapter = :"Elixir.Ecto.Adapter"
-    meta = ecto_adapter.lookup_meta(repo)
+    lookup_meta = Function.capture(ecto_adapter, :lookup_meta, 1)
+    meta = lookup_meta.(repo)
     adapter = repo.__adapter__()
 
     checked_out? =
@@ -2772,7 +2775,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
     ecto_adapter = Ecto.Adapter
 
-    case ecto_adapter.lookup_meta(dynamic) do
+    lookup_meta = Function.capture(ecto_adapter, :lookup_meta, 1)
+
+    case lookup_meta.(dynamic) do
       %{pid: pool} -> Process.get({Ecto.Adapters.SQL, pool})
       _other -> nil
     end
@@ -2820,7 +2825,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp execute_ecto_query(repo, query, params, opts) do
     statement = query |> normalize_query()
 
-    case ecto_sql_module().query(repo, statement, params, opts) do
+    query = Function.capture(ecto_sql_module(), :query, 4)
+
+    case query.(repo, statement, params, opts) do
       {:ok, result} -> {:ok, normalize_result(result)}
       {:error, reason} -> {:error, reason}
     end
@@ -3085,7 +3092,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
     ecto_adapter = :"Elixir.Ecto.Adapter"
 
     if module_exports?(ecto_adapter, :lookup_meta, 1) do
-      case ecto_adapter.lookup_meta(repo) do
+      lookup_meta = Function.capture(ecto_adapter, :lookup_meta, 1)
+
+      case lookup_meta.(repo) do
         %{pid: pool_pid} when is_pid(pool_pid) -> {:ok, pool_pid}
         _metadata -> {:error, :unsupported_ecto_pool}
       end
@@ -3885,7 +3894,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp safe_ecto_query(repo, sql) do
-    ecto_sql_module().query(repo, sql, [], sandbox_subtransaction: false)
+    query = Function.capture(ecto_sql_module(), :query, 4)
+    query.(repo, sql, [], sandbox_subtransaction: false)
   rescue
     exception -> {:error, exception}
   end

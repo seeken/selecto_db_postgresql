@@ -4,6 +4,8 @@ CHANGES
 V 0.6.0 (unreleased alpha migration)
 ----------------------------------
 
+- Ecto integration remains optional: its module functions are resolved at the
+  runtime integration boundary, so hosts without Ecto have no optional-module warnings.
 - Integrate the core 0.6 safe/bang configuration API and unified public
   `%Selecto.Error{code, type, details}`. Unknown external codes stay strings.
 - `rollback/2` aborts the active adapter transaction with its opaque reason;
