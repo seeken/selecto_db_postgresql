@@ -1,3 +1,5 @@
+Code.require_file("../support/wire_trace.exs", __DIR__)
+
 defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
   @moduledoc """
   The adapter reads the server's major version from the `server_version`
@@ -5,7 +7,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
   `rollup_sort_fix` and every write-capability check cost no round trip.
 
   Round trips are counted by tracing the socket sends Postgrex makes
-  (`:gen_tcp.send/2` and `:ssl.send/2`) in every process.
+  (`:gen_tcp.send/2` and `:ssl.send/2`) in the invoking process.
   """
 
   use ExUnit.Case, async: false
@@ -13,6 +15,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
   alias Selecto.Write.Command
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
+  alias SelectoDBPostgreSQL.WireTrace
 
   describe "parse_server_version_major/1" do
     test "reads the leading integer of release, pre-release and packaged versions" do
@@ -50,7 +53,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
     test "the counter sees a server_version_num query", %{conn: conn} do
       {_result, frames} =
-        socket_frames(fn -> Postgrex.query!(conn, "show server_version_num", []) end)
+        WireTrace.frames(fn -> Postgrex.query!(conn, "show server_version_num", []) end)
 
       assert Enum.count(frames, &version_query?/1) == 1
     end
@@ -69,12 +72,12 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
       for connection <- [conn, name, pool] do
         assert {{:ok, ^major}, []} =
-                 socket_frames(fn -> Adapter.server_version_major(connection) end)
+                 WireTrace.frames(fn -> Adapter.server_version_major(connection) end)
       end
 
       assert {:ok, {{:ok, ^major}, []}} =
                Postgrex.transaction(conn, fn transactional ->
-                 socket_frames(fn -> Adapter.server_version_major(transactional) end)
+                 WireTrace.frames(fn -> Adapter.server_version_major(transactional) end)
                end)
     end
 
@@ -84,7 +87,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
       for connection <- [conn, pool] do
         {selecto, frames} =
-          socket_frames(fn -> Selecto.configure!(domain(), connection, adapter: Adapter) end)
+          WireTrace.frames(fn -> Selecto.configure!(domain(), connection, adapter: Adapter) end)
 
         assert frames == []
         assert selecto.config.rollup_sort_fix == major < 18
@@ -93,7 +96,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
     test "write capabilities report the server's version without a round trip",
          %{conn: conn, major: major} do
-      {capabilities, frames} = socket_frames(fn -> Adapter.write_capabilities(conn) end)
+      {capabilities, frames} = WireTrace.frames(fn -> Adapter.write_capabilities(conn) end)
 
       assert frames == []
       assert capabilities.server_major == major
@@ -106,7 +109,8 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
       selecto = Selecto.configure!(domain(table), conn, adapter: Adapter)
       command = insert!(table, 1)
 
-      {result, frames} = socket_frames(fn -> Selecto.Write.execute_unsafe(selecto, command) end)
+      {result, frames} =
+        WireTrace.frames(fn -> Selecto.Write.execute_unsafe(selecto, command) end)
 
       assert {:ok, %Selecto.Write.Result{affected_rows: 1}} = result
       refute Enum.any?(frames, &version_query?/1)
@@ -122,7 +126,7 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
       command = insert!(table, 2)
 
       {result, frames} =
-        socket_frames(fn ->
+        WireTrace.frames(fn ->
           Adapter.execute_prepared_write_unsafe(conn, fn _loader -> {:ok, command, %{}} end)
         end)
 
@@ -169,50 +173,6 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
   end
 
   defp version_query?(frame), do: String.contains?(frame, "server_version")
-
-  # Runs `fun` and returns its result with the payload of every socket send
-  # made meanwhile by any process.
-  defp socket_frames(fun) do
-    tracer = spawn_link(fn -> collect_frames([]) end)
-    patterns = [{:gen_tcp, :send, 2}, {:ssl, :send, 2}]
-
-    Enum.each(patterns, fn {module, _function, _arity} = mfa ->
-      Code.ensure_loaded!(module)
-      1 = :erlang.trace_pattern(mfa, true, [:global])
-    end)
-
-    :erlang.trace(:all, true, [:call, {:tracer, tracer}])
-
-    try do
-      fun.()
-    after
-      :erlang.trace(:all, false, [:call])
-      ref = :erlang.trace_delivered(:all)
-
-      receive do
-        {:trace_delivered, :all, ^ref} -> :ok
-      end
-
-      Enum.each(patterns, &:erlang.trace_pattern(&1, false, [:global]))
-    end
-    |> then(fn result ->
-      send(tracer, {:frames, self()})
-
-      receive do
-        {:frames, frames} -> {result, frames}
-      end
-    end)
-  end
-
-  defp collect_frames(frames) do
-    receive do
-      {:trace, _pid, :call, {_module, :send, [_socket, data]}} ->
-        collect_frames([IO.iodata_to_binary(data) | frames])
-
-      {:frames, caller} ->
-        send(caller, {:frames, Enum.reverse(frames)})
-    end
-  end
 
   defp domain(table \\ "pg_class") do
     %{

@@ -72,6 +72,18 @@ defmodule SelectoDBPostgreSQL.WireTraceIsolationTest do
     assert length(frames) == 2
   end
 
+  test "cached metadata sends nothing while another process queries", ctx do
+    assert {:ok, major} = Adapter.server_version_major(ctx.connection)
+
+    {{result, %{rows: [["unrelated"]]}}, frames} =
+      WireTrace.frames(fn ->
+        with_noise(ctx.other, fn -> Adapter.server_version_major(ctx.connection) end)
+      end)
+
+    assert {:ok, ^major} = result
+    assert frames == []
+  end
+
   defp with_noise(other, fun) do
     noise = Task.async(fn -> Postgrex.query!(other, "SELECT 'unrelated'", []) end)
 
