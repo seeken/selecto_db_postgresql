@@ -57,6 +57,7 @@ defmodule SelectoDBPostgreSQL.PoolConfigureIntegrationTest do
     assert selecto.config.rollup_sort_fix == rollup_sort_fix
 
     assert_executes(selecto)
+    assert_transactions(selecto, items)
 
     assert_executes(
       Selecto.configure!(domain(items), pool, adapter: Adapter, rollup_sort_fix: false)
@@ -78,6 +79,41 @@ defmodule SelectoDBPostgreSQL.PoolConfigureIntegrationTest do
 
     assert selecto.config.rollup_sort_fix == rollup_sort_fix
     assert_executes(selecto)
+    assert_transactions(selecto, items)
+  end
+
+  defp assert_transactions(selecto, table) do
+    assert {:ok, :committed} =
+             Selecto.transaction(selecto, fn tx ->
+               assert {:ok, _} =
+                        Postgrex.query(
+                          tx.connection,
+                          "INSERT INTO #{table} VALUES (26, 'commit')",
+                          []
+                        )
+
+               :committed
+             end)
+
+    reason = Selecto.Error.new(:rolled_back, "host requested rollback")
+
+    assert {:error, ^reason} =
+             Selecto.transaction(selecto, fn tx ->
+               assert {:ok, _} =
+                        Postgrex.query(
+                          tx.connection,
+                          "INSERT INTO #{table} VALUES (27, 'rollback')",
+                          []
+                        )
+
+               Selecto.rollback(tx, reason)
+             end)
+
+    assert {:ok, %{rows: [[26]]}} =
+             Adapter.execute_raw(selecto.connection, "SELECT id FROM #{table} WHERE id > 25", [])
+
+    assert {:ok, _} =
+             Adapter.execute_raw(selecto.connection, "DELETE FROM #{table} WHERE id = 26", [])
   end
 
   defp assert_executes(selecto) do

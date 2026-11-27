@@ -217,6 +217,44 @@ defmodule SelectoDBPostgreSQL.EctoTransactionIntegrationTest do
     assert note(table) == "new"
   end
 
+  test "Selecto.transaction commits and explicitly rolls back an Ecto engine", %{table: table} do
+    engine = Selecto.configure!(domain(table), PlainRepo, adapter: Adapter)
+
+    assert {:ok, :committed} =
+             Selecto.transaction(engine, fn tx ->
+               assert tx.connection == PlainRepo
+
+               SQL.query!(
+                 tx.connection,
+                 "INSERT INTO public.#{table} VALUES (889, 't1', 'commit')"
+               )
+
+               assert {:ok, {[[1], [889]], _, _}} =
+                        tx
+                        |> Selecto.select(["id"])
+                        |> Selecto.order_by(["id"])
+                        |> Selecto.execute()
+
+               :committed
+             end)
+
+    assert count(table, 889) == 1
+    reason = Selecto.Error.new(:rolled_back, "host requested rollback")
+
+    assert {:error, ^reason} =
+             Selecto.transaction(engine, fn tx ->
+               SQL.query!(
+                 tx.connection,
+                 "INSERT INTO public.#{table} VALUES (890, 't1', 'rollback')"
+               )
+
+               Selecto.rollback(tx, reason)
+             end)
+
+    assert count(table, 890) == 0
+    assert {:ok, :reused} = Selecto.transaction(engine, fn _tx -> :reused end)
+  end
+
   test "inside Repo.transaction a read joins, and a rollback takes the row", %{table: table} do
     PlainRepo.transaction(fn ->
       SQL.query!(PlainRepo, "INSERT INTO public.#{table} VALUES (888, 't1', 'h')")

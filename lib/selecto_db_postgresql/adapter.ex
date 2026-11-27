@@ -2633,6 +2633,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   @impl true
   @spec rollback(term(), term()) :: no_return()
+  def rollback(connection, reason) when is_atom(connection) do
+    if ecto_repo?(connection),
+      do: connection.rollback(reason),
+      else: raise(ArgumentError, "rollback requires a checked-out transaction connection")
+  end
+
   def rollback(connection, reason), do: Postgrex.rollback(connection, reason)
 
   @impl true
@@ -2644,10 +2650,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   def transaction(connection, fun, opts)
       when is_function(fun, 1) and (is_pid(connection) or is_atom(connection)) do
-    if not ecto_repo?(connection) and valid_postgrex_connection?(connection) do
-      run_postgrex_transaction(connection, fun, opts)
-    else
-      transaction_from_managed_pool(connection, fun, opts)
+    cond do
+      ecto_repo?(connection) -> run_ecto_transaction(connection, fun, opts)
+      valid_postgrex_connection?(connection) -> run_postgrex_transaction(connection, fun, opts)
+      true -> transaction_from_managed_pool(connection, fun, opts)
     end
   end
 
@@ -2684,6 +2690,27 @@ defmodule SelectoDBPostgreSQL.Adapter do
        Selecto.Error.connection_error("PostgreSQL connection pool exited", %{
          exit_reason: reason
        })}
+  end
+
+  defp run_ecto_transaction(repo, fun, opts) do
+    Selecto.Telemetry.span_for(
+      [:selecto_db_postgresql, :telemetry, :transaction],
+      %{adapter: :postgresql},
+      fn -> do_run_ecto_transaction(repo, fun, opts) end
+    )
+  end
+
+  defp do_run_ecto_transaction(repo, fun, opts) do
+    repo.transaction(fn -> fun.(repo) end, opts)
+  rescue
+    exception -> {:error, safe_exception(exception)}
+  catch
+    :exit, reason ->
+      {:error,
+       Selecto.Error.connection_error(
+         "PostgreSQL connection pool exited",
+         Selecto.Error.exit_details(reason)
+       )}
   end
 
   defp normalize_relation_source_kind("table"), do: :table
@@ -2748,6 +2775,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp normalize_query(query) when is_binary(query), do: query
   defp normalize_query(query), do: IO.iodata_to_binary(query)
+
+  defp resolve_live_pool_pid({:pool, pool_ref}), do: resolve_live_pool_pid(pool_ref)
 
   defp resolve_live_pool_pid(pool_ref) do
     case Selecto.ConnectionPool.get_pool_pid(pool_ref) do
