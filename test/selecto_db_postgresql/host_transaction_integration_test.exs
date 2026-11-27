@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
+  alias Selecto.Runtime.Context
   # A raw BEGIN on a pid or named connection: DBConnection.transaction/3 would
   # disconnect it, and the host's next statement would autocommit past its
   # ROLLBACK. A write joins under a savepoint; a stream refuses.
@@ -390,7 +391,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
 
       assert {:error, _} =
                Selecto.transaction(selecto, fn tx ->
-                 conn = Selecto.Runtime.Context.connection(tx)
+                 conn = Context.connection(tx)
 
                  Postgrex.query!(
                    conn,

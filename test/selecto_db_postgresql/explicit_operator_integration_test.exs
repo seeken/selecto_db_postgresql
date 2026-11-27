@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ExplicitOperatorIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   # Selecto's own catalog SQL, and citext keys under governed writes.
   use ExUnit.Case, async: false
 
@@ -7,7 +8,7 @@ defmodule SelectoDBPostgreSQL.ExplicitOperatorIntegrationTest do
 
   @moduletag :postgres
 
-  defp options, do: SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+  defp options, do: ConnectionOptions.options()
 
   defp exec!(c, sql), do: {:ok, _} = Adapter.execute(c, sql, [], [])
 

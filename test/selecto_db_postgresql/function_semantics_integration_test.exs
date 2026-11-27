@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.FunctionSemanticsIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: false
 
   alias Selecto.FunctionVerification.Request
@@ -14,7 +15,7 @@ defmodule SelectoDBPostgreSQL.FunctionSemanticsIntegrationTest do
 
   setup do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
 

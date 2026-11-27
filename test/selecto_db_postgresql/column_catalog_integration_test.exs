@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ColumnCatalogIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   # column_catalog/2 reports each column's complete type with its typmod and
   # the collation's determinism (query_enforced_scalar v2 verified metadata).
   # SelectoUpdato's in-process candidate check decides by it, so a missing
@@ -12,7 +13,7 @@ defmodule SelectoDBPostgreSQL.ColumnCatalogIntegrationTest do
 
   setup do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
 

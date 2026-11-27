@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ComputedValueDialectTest do
+  alias Selecto.SQL.Params
   use ExUnit.Case, async: true
 
   alias SelectoDBPostgreSQL.{Adapter, Dialect}
@@ -25,7 +26,7 @@ defmodule SelectoDBPostgreSQL.ComputedValueDialectTest do
       assert {:ok, rendered} =
                Dialect.render_computed_value(fragment(:cast, {:param, nil}, type: type), %{})
 
-      assert Selecto.SQL.Params.finalize(rendered, adapter: Adapter) ==
+      assert Params.finalize(rendered, adapter: Adapter) ==
                {"CAST($1 AS #{target})", [nil]}
     end
   end
@@ -37,7 +38,7 @@ defmodule SelectoDBPostgreSQL.ComputedValueDialectTest do
     assert {:ok, rendered} =
              Dialect.render_computed_value(fragment(:json_text, expression, path: path), %{})
 
-    assert Selecto.SQL.Params.finalize(rendered, adapter: Adapter) ==
+    assert Params.finalize(rendered, adapter: Adapter) ==
              {"JSONB_EXTRACT_PATH_TEXT(CAST(COALESCE(payload, $1) AS JSONB), $2, $3, $4)",
               ["{}", "items", "0", "sku"]}
   end

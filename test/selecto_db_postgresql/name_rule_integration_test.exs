@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
+  alias Selecto.Performance.QueryAnalyzer
   use ExUnit.Case, async: false
 
   alias SelectoDBPostgreSQL.Adapter
@@ -934,7 +935,7 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
       refused = Selecto.filter(q(ctx, p(ctx)), {:exists, "SELECT 1", ["x"]})
 
       assert {:error, %Selecto.Error{details: %{reason: :placeholder_count_mismatch}}} =
-               Selecto.Performance.QueryAnalyzer.analyze_query(refused)
+               QueryAnalyzer.analyze_query(refused)
     after
       GenServer.stop(c)
     end

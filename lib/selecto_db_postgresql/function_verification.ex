@@ -343,99 +343,44 @@ defmodule SelectoDBPostgreSQL.FunctionVerification do
   defp postgres_type({:native, :postgresql, :bytea}), do: {:ok, "bytea"}
   defp postgres_type({:native, :postgresql, "bytea"}), do: {:ok, "bytea"}
 
-  defp postgres_type(type) do
-    case type do
-      :integer ->
-        {:ok, "integer"}
+  @scalar_parameter_types %{
+    integer: "integer",
+    bigint: "bigint",
+    smallint: "smallint",
+    decimal: "numeric",
+    numeric: "numeric",
+    float: "double precision",
+    string: "text",
+    text: "text",
+    varchar: "character varying",
+    char: "character",
+    boolean: "boolean",
+    date: "date",
+    time: "time without time zone",
+    datetime: "timestamp without time zone",
+    naive_datetime: "timestamp without time zone",
+    timestamp: "timestamp without time zone",
+    utc_datetime: "timestamp with time zone",
+    json: "json",
+    jsonb: "jsonb",
+    map: "jsonb",
+    binary: "bytea",
+    bytea: "bytea",
+    uuid: "uuid",
+    interval: "interval",
+    record: "record",
+    geometry: "geometry",
+    geography: "geography",
+    point: "point",
+    linestring: "linestring",
+    polygon: "polygon",
+    multipoint: "multipoint",
+    multilinestring: "multilinestring",
+    multipolygon: "multipolygon",
+    geometrycollection: "geometrycollection"
+  }
 
-      :bigint ->
-        {:ok, "bigint"}
-
-      :smallint ->
-        {:ok, "smallint"}
-
-      :decimal ->
-        {:ok, "numeric"}
-
-      :numeric ->
-        {:ok, "numeric"}
-
-      :float ->
-        {:ok, "double precision"}
-
-      :string ->
-        {:ok, "text"}
-
-      :text ->
-        {:ok, "text"}
-
-      :varchar ->
-        {:ok, "character varying"}
-
-      :char ->
-        {:ok, "character"}
-
-      :boolean ->
-        {:ok, "boolean"}
-
-      :date ->
-        {:ok, "date"}
-
-      :time ->
-        {:ok, "time without time zone"}
-
-      :datetime ->
-        {:ok, "timestamp without time zone"}
-
-      :naive_datetime ->
-        {:ok, "timestamp without time zone"}
-
-      :timestamp ->
-        {:ok, "timestamp without time zone"}
-
-      :utc_datetime ->
-        {:ok, "timestamp with time zone"}
-
-      :json ->
-        {:ok, "json"}
-
-      :jsonb ->
-        {:ok, "jsonb"}
-
-      :map ->
-        {:ok, "jsonb"}
-
-      :binary ->
-        {:ok, "bytea"}
-
-      :bytea ->
-        {:ok, "bytea"}
-
-      :uuid ->
-        {:ok, "uuid"}
-
-      :interval ->
-        {:ok, "interval"}
-
-      :record ->
-        {:ok, "record"}
-
-      spatial when spatial in [:geometry, :geography, :point, :linestring, :polygon] ->
-        {:ok, Atom.to_string(spatial)}
-
-      spatial
-      when spatial in [
-             :multipoint,
-             :multilinestring,
-             :multipolygon,
-             :geometrycollection
-           ] ->
-        {:ok, Atom.to_string(spatial)}
-
-      _other ->
-        :error
-    end
-  end
+  defp postgres_type(type), do: Map.fetch(@scalar_parameter_types, type)
 
   defp probe_statement(%Request{kind: :table}, identity) do
     "SELECT * FROM #{identity.quoted_name}(#{probe_arguments(identity.argument_types)})"

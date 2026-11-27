@@ -1,4 +1,6 @@
 defmodule SelectoDBPostgreSQL.ComputedShorthandTest do
+  alias Selecto.SQL.Params
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: true
 
   alias Selecto.Dialect.Bucket.Expression, as: BucketExpression
@@ -21,7 +23,7 @@ defmodule SelectoDBPostgreSQL.ComputedShorthandTest do
                %{}
              )
 
-    assert Selecto.SQL.Params.finalize(rendered, adapter: Adapter) ==
+    assert Params.finalize(rendered, adapter: Adapter) ==
              {"(CAST($1 AS DATE) - CAST(selecto_root.purchased_at AS DATE))", ["2026-06-30"]}
   end
 
@@ -72,7 +74,7 @@ defmodule SelectoDBPostgreSQL.ComputedShorthandTest do
 
     setup do
       {:ok, connection} =
-        Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+        Adapter.connect(ConnectionOptions.options())
 
       Process.unlink(connection)
       on_exit(fn -> if Process.alive?(connection), do: GenServer.stop(connection) end)

@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ExactInstantDialectTest do
+  alias Selecto.SQL.Params
   use ExUnit.Case, async: true
   alias SelectoDBPostgreSQL.{Adapter, Dialect}
 
@@ -15,7 +16,7 @@ defmodule SelectoDBPostgreSQL.ExactInstantDialectTest do
 
   test "timestamp precision remains numeric and the nanosecond operand stays independently bound" do
     assert {:ok, rendered} = Dialect.render_instant_comparison(fragment(), %{})
-    {sql, params} = Selecto.SQL.Params.finalize(rendered, adapter: Adapter)
+    {sql, params} = Params.finalize(rendered, adapter: Adapter)
     assert sql =~ "'J'" and sql =~ "'SSSS.US'" and sql =~ "AT TIME ZONE 'UTC'"
     assert sql =~ "< CAST(CAST($1 AS TEXT) AS NUMERIC)"
     refute sql =~ "TO_TIMESTAMP"
@@ -25,14 +26,14 @@ defmodule SelectoDBPostgreSQL.ExactInstantDialectTest do
 
     assert {~s|(CAST("items"."instant" AS NUMERIC) < CAST(CAST($1 AS TEXT) AS NUMERIC))|,
             ["-0.000000001"]} ==
-             Selecto.SQL.Params.finalize(epoch, adapter: Adapter)
+             Params.finalize(epoch, adapter: Adapter)
   end
 
   test "declared UTC physical timestamp storage avoids session-zone interpretation" do
     assert {:ok, rendered} =
              Dialect.render_instant_comparison(%{fragment() | storage: :naive_utc}, %{})
 
-    {sql, _} = Selecto.SQL.Params.finalize(rendered, adapter: Adapter)
+    {sql, _} = Params.finalize(rendered, adapter: Adapter)
     refute sql =~ "AT TIME ZONE"
   end
 

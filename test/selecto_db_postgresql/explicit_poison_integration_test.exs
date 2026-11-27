@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   # Generated and hand-built reads over extension types (citext in its own
   # schema), domains and literals answer as the same SQL does natively.
   use ExUnit.Case, async: false
@@ -8,7 +9,7 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
 
   @moduletag :postgres
 
-  defp options, do: SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+  defp options, do: ConnectionOptions.options()
 
   defp exec!(c, sql) do
     case Adapter.execute(c, sql, [], []) do

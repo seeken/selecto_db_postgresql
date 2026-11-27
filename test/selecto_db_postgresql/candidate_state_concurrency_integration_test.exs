@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.CandidateStateConcurrencyIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: false
 
   alias Selecto.Write.{CandidateRequest, CandidateState, Command, Result}
@@ -7,7 +8,7 @@ defmodule SelectoDBPostgreSQL.CandidateStateConcurrencyIntegrationTest do
   @moduletag :postgres
 
   setup do
-    options = SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+    options = ConnectionOptions.options()
     {:ok, first} = Adapter.connect(options)
     {:ok, second} = Adapter.connect(options)
     Process.unlink(first)

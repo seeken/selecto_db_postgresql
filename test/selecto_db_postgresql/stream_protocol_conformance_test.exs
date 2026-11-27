@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.StreamProtocolConformanceTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: true
 
   alias SelectoDBPostgreSQL.Adapter
@@ -121,7 +122,7 @@ defmodule SelectoDBPostgreSQL.StreamProtocolConformanceTest do
   @tag :postgres
   test "real cursor enumeration and early cancellation leave the connection reusable" do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
 

@@ -10,6 +10,9 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
   - Tracking index usage
   """
 
+  alias Selecto.Performance.MetricsCollector
+  alias Selecto.Runtime.Context
+
   @doc """
   Analyze a query using EXPLAIN ANALYZE and return detailed performance information.
 
@@ -40,8 +43,8 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
          {:ok, parsed_plan} <- parse_explain_result(result, format),
          {:ok, analysis} <- analyze_plan(parsed_plan) do
       # Record metrics if collector is running
-      if Process.whereis(Selecto.Performance.MetricsCollector) do
-        Selecto.Performance.MetricsCollector.record_query(
+      if Process.whereis(MetricsCollector) do
+        MetricsCollector.record_query(
           generate_analysis_id(),
           Map.merge(analysis, %{type: :explain_analyze})
         )
@@ -107,10 +110,8 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
 
     stats =
       Enum.map(tables, fn table ->
-        with {:ok, stats} <-
-               get_table_stats(runtime_adapter(selecto), runtime_connection(selecto), table) do
-          {table, stats}
-        else
+        case get_table_stats(runtime_adapter(selecto), runtime_connection(selecto), table) do
+          {:ok, stats} -> {table, stats}
           _ -> {table, %{error: "Could not fetch statistics"}}
         end
       end)
@@ -123,16 +124,22 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
   defp build_explain_options(options) do
     format = normalize_explain_format(Keyword.get(options, :format, :json))
 
-    opts = []
-    opts = if Keyword.get(options, :analyze, true), do: ["ANALYZE" | opts], else: opts
-    # TIMING needs ANALYZE; EXPLAIN without it refuses the option outright.
     analyze? = Keyword.get(options, :analyze, true)
-    opts = if Keyword.get(options, :buffers, true), do: ["BUFFERS" | opts], else: opts
-    opts = if Keyword.get(options, :verbose, false), do: ["VERBOSE" | opts], else: opts
-    opts = if Keyword.get(options, :costs, true), do: ["COSTS" | opts], else: opts
-    opts = if analyze? and Keyword.get(options, :timing, true), do: ["TIMING" | opts], else: opts
-    opts = if Keyword.get(options, :summary, true), do: ["SUMMARY" | opts], else: opts
-    opts = if Keyword.get(options, :settings, false), do: ["SETTINGS" | opts], else: opts
+
+    opts =
+      [
+        {"ANALYZE", analyze?},
+        {"BUFFERS", Keyword.get(options, :buffers, true)},
+        {"VERBOSE", Keyword.get(options, :verbose, false)},
+        {"COSTS", Keyword.get(options, :costs, true)},
+        # TIMING needs ANALYZE; EXPLAIN without it refuses the option outright.
+        {"TIMING", analyze? and Keyword.get(options, :timing, true)},
+        {"SUMMARY", Keyword.get(options, :summary, true)},
+        {"SETTINGS", Keyword.get(options, :settings, false)}
+      ]
+      |> Enum.reduce([], fn {flag, enabled?}, flags ->
+        if enabled?, do: [flag | flags], else: flags
+      end)
 
     format_opt = "FORMAT #{String.upcase(to_string(format))}"
 
@@ -288,15 +295,7 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
   defp analyze_plan_node(node) when is_map(node) do
     node_type = node["Node Type"] || "Unknown"
 
-    metrics = %{
-      total_cost: node["Total Cost"] || 0,
-      actual_rows: node["Actual Rows"] || 0,
-      plan_rows: node["Plan Rows"] || 0,
-      actual_time: node["Actual Total Time"] || 0,
-      loops: node["Actual Loops"] || 1,
-      node_types: [node_type],
-      slow_nodes: []
-    }
+    metrics = plan_node_metrics(node, node_type)
 
     # Check if this node is slow
     metrics =
@@ -330,6 +329,18 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
       end
 
     merge_plan_metrics([metrics, child_metrics])
+  end
+
+  defp plan_node_metrics(node, node_type) do
+    %{
+      total_cost: node["Total Cost"] || 0,
+      actual_rows: node["Actual Rows"] || 0,
+      plan_rows: node["Plan Rows"] || 0,
+      actual_time: node["Actual Total Time"] || 0,
+      loops: node["Actual Loops"] || 1,
+      node_types: [node_type],
+      slow_nodes: []
+    }
   end
 
   defp merge_plan_metrics(metrics_list) do
@@ -605,8 +616,8 @@ defmodule SelectoDBPostgreSQL.QueryAnalyzer do
     end
   end
 
-  defp runtime_connection(selecto), do: Selecto.Runtime.Context.connection(selecto)
-  defp runtime_adapter(selecto), do: Selecto.Runtime.Context.adapter(selecto)
+  defp runtime_connection(selecto), do: Context.connection(selecto)
+  defp runtime_adapter(selecto), do: Context.adapter(selecto)
 
   defp invalid_runtime_connection?(connection),
     do: is_nil(connection) or is_list(connection) or is_map(connection)

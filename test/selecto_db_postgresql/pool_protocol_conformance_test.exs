@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.PoolProtocolConformanceTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: false
 
   alias Selecto.ConnectionPool
@@ -71,7 +72,7 @@ defmodule SelectoDBPostgreSQL.PoolProtocolConformanceTest do
 
   @tag :postgres
   test "real PostgreSQL pool is reused retired and replaced after pool death" do
-    connection_options = SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+    connection_options = ConnectionOptions.options()
     pool_options = [adapter: Adapter, pool_size: 1, max_overflow: 0]
 
     assert {:ok, first_ref} = ConnectionPool.start_pool(connection_options, pool_options)

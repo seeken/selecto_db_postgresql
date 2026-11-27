@@ -28,6 +28,7 @@ defmodule SelectoDBPostgreSQL.GovernedWriteBoundaryIntegrationTest do
   alias Selecto.Write.{Authorization, Batch, Command, Error, Graph, Result}
   alias Selecto.Write.Graph.{Node, Row}
   alias SelectoDBPostgreSQL.Adapter
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   alias SelectoUpdato.GovernedWrite
 
   @moduletag :postgres
@@ -36,7 +37,7 @@ defmodule SelectoDBPostgreSQL.GovernedWriteBoundaryIntegrationTest do
 
   setup do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
 

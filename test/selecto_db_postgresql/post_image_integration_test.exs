@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   # Scope is checked in RETURNING after coercion, defaults, generated values
   # and BEFORE triggers. Host AFTER/deferred triggers, rules and owner DDL
   # are outside the governed-write boundary. No stored row is re-read.
@@ -11,7 +12,7 @@ defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
 
   setup do
     schema = "selecto_post_image_#{System.unique_integer([:positive])}"
-    options = SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+    options = ConnectionOptions.options()
     {:ok, setup} = Adapter.connect(options)
     exec!(setup, "CREATE SCHEMA #{schema}")
     GenServer.stop(setup)
@@ -237,7 +238,7 @@ defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
     exec!(c, "CREATE TRIGGER tw_i BEFORE UPDATE ON tw FOR EACH ROW EXECUTE FUNCTION tw_iso()")
 
     options =
-      SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+      ConnectionOptions.options()
       |> Keyword.put(:pool_size, 1)
       |> Keyword.put(:parameters,
         default_transaction_isolation: "repeatable read",

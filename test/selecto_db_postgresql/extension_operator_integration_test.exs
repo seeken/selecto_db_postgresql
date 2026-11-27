@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ExtensionOperatorIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   # Extension types (hstore, ltree, postgis) in their own databases: catalog
   # facts, derived outputs, deferrable triggers and read-only reads.
   use ExUnit.Case, async: false
@@ -7,7 +8,7 @@ defmodule SelectoDBPostgreSQL.ExtensionOperatorIntegrationTest do
 
   @moduletag :postgres
 
-  defp options, do: SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+  defp options, do: ConnectionOptions.options()
 
   defp exec!(c, sql) do
     case Adapter.execute(c, sql, [], []) do

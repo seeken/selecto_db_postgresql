@@ -1,8 +1,9 @@
 defmodule SelectoDBPostgreSQL.DialectTest do
+  alias Selecto.SQL.Params
   use ExUnit.Case, async: true
 
-  alias Selecto.Dialect.Collection.Operation, as: CollectionOperation
   alias Selecto.Dialect.Bucket.Expression, as: BucketExpression
+  alias Selecto.Dialect.Collection.Operation, as: CollectionOperation
   alias Selecto.Dialect.DateTime.Operation, as: DateTimeOperation
   alias Selecto.Dialect.Hierarchy.Adjacency
   alias Selecto.Dialect.Json.Operation, as: JsonOperation
@@ -145,7 +146,7 @@ defmodule SelectoDBPostgreSQL.DialectTest do
     assert {:ok, adjacency_sql} = Dialect.render_hierarchy_adjacency(adjacency, %{})
 
     assert {finalized, [true, 5, true]} =
-             Selecto.SQL.Params.finalize(adjacency_sql, adapter: SelectoDBPostgreSQL.Adapter)
+             Params.finalize(adjacency_sql, adapter: SelectoDBPostgreSQL.Adapter)
 
     assert finalized =~ ~s|SELECT c.*, 0 AS level, CAST(c."id" AS TEXT) AS path|
     assert finalized =~ ~s(WHERE c."parent_id" IS NULL AND c."active" = $1)

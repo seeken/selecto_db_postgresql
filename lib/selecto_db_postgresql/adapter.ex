@@ -29,7 +29,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   transaction for the host to end. Hand-built text must be a read by its first
   word, and in the host's transaction refuses by its words when it could write
   (`hand_built_in_host_transaction`). Relations a domain declares a schema for
-  are written with it (`SelectoDBPostgreSQL.DeclaredSchema`).
+  are qualified using that declaration.
 
   A generated read is not `READ ONLY`, so one that reaches a view or function
   of the host's that writes commits that write. It was refused with 25006
@@ -106,31 +106,30 @@ defmodule SelectoDBPostgreSQL.Adapter do
   @behaviour Selecto.DB.Adapter
   @behaviour Selecto.DB.WriteAdapter
 
-  alias SelectoDBPostgreSQL.{PostImage, WriteParameter}
-  alias SelectoDBPostgreSQL.{DeclaredSchema, HandBuilt}
+  alias Selecto.SQL.QualifiedIdentifier
+  alias Selecto.Write.Authorization
+  alias Selecto.Write.Batch
+  alias Selecto.Write.CandidateRequest
+  alias Selecto.Write.CandidateState
+  alias Selecto.Write.Capabilities
+  alias Selecto.Write.Command
+  alias Selecto.Write.CommittedEffectSink
+  alias Selecto.Write.Error
+  alias Selecto.Write.Graph
+  alias Selecto.Write.Graph.Materializer
+  alias Selecto.Write.RecordRequest
+  alias Selecto.Write.RecordState
+  alias Selecto.Write.Result
+  alias SelectoDBPostgreSQL.DeclaredSchema
+  alias SelectoDBPostgreSQL.FunctionVerification
+  alias SelectoDBPostgreSQL.GraphCompiler
+  alias SelectoDBPostgreSQL.HandBuilt
+  alias SelectoDBPostgreSQL.Identifier
+  alias SelectoDBPostgreSQL.PostImage
+  alias SelectoDBPostgreSQL.WriteCompiler
+  alias SelectoDBPostgreSQL.WriteParameter
 
   @read_committed "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
-  alias SelectoDBPostgreSQL.FunctionVerification
-  alias SelectoDBPostgreSQL.Identifier
-  alias SelectoDBPostgreSQL.GraphCompiler
-  alias SelectoDBPostgreSQL.WriteCompiler
-
-  alias Selecto.Write.{
-    Authorization,
-    Batch,
-    CandidateRequest,
-    CandidateState,
-    Capabilities,
-    Command,
-    CommittedEffectSink,
-    Error,
-    Graph,
-    Result
-  }
-
-  alias Selecto.Write.{RecordRequest, RecordState}
-
-  alias Selecto.Write.Graph.Materializer
 
   @native_type_mappings %{
     "int2" => :integer,
@@ -639,7 +638,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
           opts
       end
 
-    apply(repo, :checkout, [
+    repo.checkout(
       fn ->
         in_transaction? = ecto_in_transaction?(repo)
 
@@ -654,7 +653,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       end,
       # A checked-out connection runs under its checkout's deadline.
       Keyword.take(opts, [:timeout])
-    ])
+    )
   rescue
     exception -> {:error, safe_exception(exception)}
   catch
@@ -1000,11 +999,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp with_checkout(connection, fun) when is_atom(connection) and not is_nil(connection) do
     cond do
       ecto_repo?(connection) ->
-        apply(connection, :checkout, [
-          fn ->
-            fun.(&execute_ecto_query(connection, &1, &2), ecto_in_transaction?(connection))
-          end
-        ])
+        connection.checkout(fn ->
+          fun.(&execute_ecto_query(connection, &1, &2), ecto_in_transaction?(connection))
+        end)
 
       named_postgrex_connection?(connection) ->
         checkout_run(connection, fun)
@@ -1135,11 +1132,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # Whether the calling process holds the repository's connection, and the
   # repository's configured query timeout (Ecto's default is DBConnection's).
   defp ecto_execution_context(repo) do
-    meta = apply(:"Elixir.Ecto.Adapter", :lookup_meta, [repo])
-    adapter = apply(repo, :__adapter__, [])
+    ecto_adapter = :"Elixir.Ecto.Adapter"
+    meta = ecto_adapter.lookup_meta(repo)
+    adapter = repo.__adapter__()
 
     checked_out? =
-      module_exports?(adapter, :checked_out?, 1) and apply(adapter, :checked_out?, [meta])
+      module_exports?(adapter, :checked_out?, 1) and adapter.checked_out?(meta)
 
     repo_timeout =
       case meta do
@@ -1313,7 +1311,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       end
 
     %{
-      protocol_version: Selecto.Write.Capabilities.protocol_version(),
+      protocol_version: Capabilities.protocol_version(),
       insert: true,
       update: true,
       upsert: true,
@@ -2306,7 +2304,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   @impl true
   def refresh_materialized_view(connection, database_name, opts \\ []) do
     with {:ok, quoted_name} <-
-           Selecto.SQL.QualifiedIdentifier.quote(database_name, __MODULE__) do
+           QualifiedIdentifier.quote(database_name, __MODULE__) do
       concurrently = if Keyword.get(opts, :concurrently, false), do: " CONCURRENTLY", else: ""
       query = "REFRESH MATERIALIZED VIEW#{concurrently} #{quoted_name};"
 
@@ -2772,7 +2770,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
     dynamic =
       if module_exports?(repo, :get_dynamic_repo, 0), do: repo.get_dynamic_repo(), else: repo
 
-    case apply(Ecto.Adapter, :lookup_meta, [dynamic]) do
+    ecto_adapter = Ecto.Adapter
+
+    case ecto_adapter.lookup_meta(dynamic) do
       %{pid: pool} -> Process.get({Ecto.Adapters.SQL, pool})
       _other -> nil
     end
@@ -2820,7 +2820,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp execute_ecto_query(repo, query, params, opts) do
     statement = query |> normalize_query()
 
-    case apply(ecto_sql_module(), :query, [repo, statement, params, opts]) do
+    case ecto_sql_module().query(repo, statement, params, opts) do
       {:ok, result} -> {:ok, normalize_result(result)}
       {:error, reason} -> {:error, reason}
     end
@@ -2867,9 +2867,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp valid_postgrex_connection?(connection), do: valid_named_connection?(connection)
 
   defp connect_postgrex(opts) do
-    with {:ok, _started_apps} <- Application.ensure_all_started(:postgrex),
-         {:ok, connection} <- Postgrex.start_link(opts) do
-      {:ok, connection}
+    with {:ok, _started_apps} <- Application.ensure_all_started(:postgrex) do
+      Postgrex.start_link(opts)
     end
   rescue
     exception ->
@@ -3086,7 +3085,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     ecto_adapter = :"Elixir.Ecto.Adapter"
 
     if module_exports?(ecto_adapter, :lookup_meta, 1) do
-      case apply(ecto_adapter, :lookup_meta, [repo]) do
+      case ecto_adapter.lookup_meta(repo) do
         %{pid: pool_pid} when is_pid(pool_pid) -> {:ok, pool_pid}
         _metadata -> {:error, :unsupported_ecto_pool}
       end
@@ -3416,85 +3415,48 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp normalize_primary_keys(primary_key) when is_atom(primary_key), do: [primary_key]
   defp normalize_primary_keys(_), do: []
 
+  @introspected_scalar_types %{
+    "smallint" => :integer,
+    "integer" => :integer,
+    "bigint" => :integer,
+    "smallserial" => :integer,
+    "serial" => :integer,
+    "bigserial" => :integer,
+    "numeric" => :decimal,
+    "decimal" => :decimal,
+    "real" => :float,
+    "double precision" => :float,
+    "character varying" => :string,
+    "character" => :string,
+    "text" => :string,
+    "citext" => :string,
+    "boolean" => :boolean,
+    "date" => :date,
+    "time without time zone" => :time,
+    "time with time zone" => :time,
+    "timestamp without time zone" => :naive_datetime,
+    "timestamp with time zone" => :utc_datetime,
+    "json" => :jsonb,
+    "jsonb" => :jsonb,
+    "uuid" => :binary_id
+  }
+
+  defp map_pg_type(connection, "ARRAY", udt_name) do
+    {:array,
+     map_pg_type(
+       connection,
+       base_data_type_for_array(udt_name),
+       normalize_array_udt(udt_name)
+     )}
+  end
+
+  defp map_pg_type(connection, "USER-DEFINED", udt_name),
+    do: map_user_defined_type(connection, udt_name)
+
   defp map_pg_type(connection, data_type, udt_name) do
-    case {data_type, udt_name} do
-      {"smallint", _} ->
-        :integer
-
-      {"integer", _} ->
-        :integer
-
-      {"bigint", _} ->
-        :integer
-
-      {"smallserial", _} ->
-        :integer
-
-      {"serial", _} ->
-        :integer
-
-      {"bigserial", _} ->
-        :integer
-
-      {"numeric", _} ->
-        :decimal
-
-      {"decimal", _} ->
-        :decimal
-
-      {"real", _} ->
-        :float
-
-      {"double precision", _} ->
-        :float
-
-      {"character varying", _} ->
-        :string
-
-      {"character", _} ->
-        :string
-
-      {"text", _} ->
-        :string
-
-      {"citext", _} ->
-        :string
-
-      {"boolean", _} ->
-        :boolean
-
-      {"date", _} ->
-        :date
-
-      {"time without time zone", _} ->
-        :time
-
-      {"time with time zone", _} ->
-        :time
-
-      {"timestamp without time zone", _} ->
-        :naive_datetime
-
-      {"timestamp with time zone", _} ->
-        :utc_datetime
-
-      {"json", _} ->
-        :jsonb
-
-      {"jsonb", _} ->
-        :jsonb
-
-      {"uuid", _} ->
-        :binary_id
-
-      {"ARRAY", udt} ->
-        {:array, map_pg_type(connection, base_data_type_for_array(udt), normalize_array_udt(udt))}
-
-      {"USER-DEFINED", udt} ->
-        map_user_defined_type(connection, udt)
-
-      _ ->
-        map_udt_fallback(connection, data_type, udt_name)
+    case Map.fetch(@introspected_scalar_types, data_type) do
+      {:ok, type} -> type
+      :error -> map_udt_fallback(connection, data_type, udt_name)
     end
   end
 
@@ -3528,23 +3490,24 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
+  @array_base_types %{
+    "int2" => "smallint",
+    "int4" => "integer",
+    "int8" => "bigint",
+    "varchar" => "character varying",
+    "text" => "text",
+    "bool" => "boolean",
+    "uuid" => "uuid",
+    "jsonb" => "jsonb",
+    "json" => "json",
+    "numeric" => "numeric",
+    "date" => "date",
+    "timestamp" => "timestamp without time zone",
+    "timestamptz" => "timestamp with time zone"
+  }
+
   defp base_data_type_for_array(<<base::binary>>) do
-    case normalize_array_udt(base) do
-      "int2" -> "smallint"
-      "int4" -> "integer"
-      "int8" -> "bigint"
-      "varchar" -> "character varying"
-      "text" -> "text"
-      "bool" -> "boolean"
-      "uuid" -> "uuid"
-      "jsonb" -> "jsonb"
-      "json" -> "json"
-      "numeric" -> "numeric"
-      "date" -> "date"
-      "timestamp" -> "timestamp without time zone"
-      "timestamptz" -> "timestamp with time zone"
-      _ -> "USER-DEFINED"
-    end
+    Map.get(@array_base_types, normalize_array_udt(base), "USER-DEFINED")
   end
 
   defp normalize_array_udt("_" <> base), do: base
@@ -3576,22 +3539,18 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp validate_pool_connection({:pool, pool_ref}) do
-    try do
-      case Selecto.ConnectionPool.pool_stats(pool_ref) do
-        %{error: _} -> {:error, "Connection pool is not available"}
-        stats when is_map(stats) -> :ok
-      end
-    catch
-      :exit, _ -> {:error, "Connection pool is not available"}
+    case Selecto.ConnectionPool.pool_stats(pool_ref) do
+      %{error: _} -> {:error, "Connection pool is not available"}
+      stats when is_map(stats) -> :ok
     end
+  catch
+    :exit, _ -> {:error, "Connection pool is not available"}
   end
 
   defp pool_stats({:pool, pool_ref}) do
-    try do
-      Selecto.ConnectionPool.pool_stats(pool_ref)
-    catch
-      :exit, _ -> %{error: "Pool manager not available"}
-    end
+    Selecto.ConnectionPool.pool_stats(pool_ref)
+  catch
+    :exit, _ -> %{error: "Pool manager not available"}
   end
 
   defp execute_with_pool_pid(pool_pid, query, params, cache_key, opts) do
@@ -3876,16 +3835,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
     # another process's statements would otherwise land inside the savepoint.
     transaction_result =
       if module_exports?(repo, :checkout, 1) do
-        apply(repo, :checkout, [
+        repo.checkout(
           fn ->
             if ecto_in_transaction?(repo),
               do: with_savepoint(&safe_ecto_query(repo, &1), fn -> fun.(repo) end),
               else: managed_ecto_transaction(repo, transaction_opts, fun)
           end,
           Keyword.take(opts, [:timeout])
-        ])
+        )
       else
-        if module_exports?(repo, :in_transaction?, 0) and apply(repo, :in_transaction?, []),
+        if module_exports?(repo, :in_transaction?, 0) and repo.in_transaction?(),
           do: with_savepoint(&safe_ecto_query(repo, &1), fn -> fun.(repo) end),
           else: managed_ecto_transaction(repo, transaction_opts, fun)
       end
@@ -3902,16 +3861,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp managed_ecto_transaction(repo, transaction_opts, fun) do
     transaction_result =
-      apply(repo, :transaction, [
+      repo.transaction(
         fn ->
           with {:error, reason} <- safe_ecto_query(repo, @read_committed) do
-            apply(repo, :rollback, [write_error(:transaction_failed, reason)])
+            repo.rollback(write_error(:transaction_failed, reason))
           end
 
           ecto_transaction_result(repo, fun)
         end,
         transaction_opts
-      ])
+      )
 
     transaction_result
   rescue
@@ -3926,7 +3885,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp safe_ecto_query(repo, sql) do
-    apply(ecto_sql_module(), :query, [repo, sql, [], [sandbox_subtransaction: false]])
+    ecto_sql_module().query(repo, sql, [], sandbox_subtransaction: false)
   rescue
     exception -> {:error, exception}
   end
@@ -3934,7 +3893,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp ecto_transaction_result(repo, fun) do
     case fun.(repo) do
       {:ok, results} -> results
-      {:error, error} -> apply(repo, :rollback, [error])
+      {:error, error} -> repo.rollback(error)
     end
   end
 
@@ -4355,7 +4314,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp fetch_server_version_major(connection) when is_atom(connection) do
     cond do
       function_exported?(connection, :query, 2) ->
-        case apply(connection, :query, [@server_version_num_query, []]) do
+        case connection.query(@server_version_num_query, []) do
           {:ok, result} -> extract_server_version_major(result)
           {:error, _reason} = error -> error
           _other -> {:error, :invalid_query_result}
@@ -4398,16 +4357,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp fetch_server_version_major(_connection), do: {:error, :unsupported_connection}
 
   defp query_pool_server_version_major(pool_ref) do
-    try do
-      case Selecto.ConnectionPool.execute(pool_ref, @server_version_num_query, [],
-             prepared: false
-           ) do
-        {:ok, result} -> extract_server_version_major(result)
-        {:error, _reason} = error -> error
-      end
-    catch
-      :exit, _reason -> {:error, :pool_unavailable}
+    case Selecto.ConnectionPool.execute(pool_ref, @server_version_num_query, [], prepared: false) do
+      {:ok, result} -> extract_server_version_major(result)
+      {:error, _reason} = error -> error
     end
+  catch
+    :exit, _reason -> {:error, :pool_unavailable}
   end
 
   # A connection that cannot be checked out fails here as the query would, so

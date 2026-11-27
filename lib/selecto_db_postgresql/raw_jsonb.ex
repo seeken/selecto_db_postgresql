@@ -17,15 +17,17 @@ defmodule SelectoDBPostgreSQL.Extensions.RawJSONB do
   encoding uses Jason. SQL NULL remains nil, including within jsonb arrays.
   """
 
+  alias Postgrex.Extensions.JSONB
+
   @behaviour Postgrex.Extension
 
   def init(opts),
-    do: Postgrex.Extensions.JSONB.init(Keyword.put(opts, :json, SelectoDBPostgreSQL.RawJSONB))
+    do: JSONB.init(Keyword.put(opts, :json, SelectoDBPostgreSQL.RawJSONB))
 
-  defdelegate matching(state), to: Postgrex.Extensions.JSONB
-  defdelegate format(state), to: Postgrex.Extensions.JSONB
-  defdelegate encode(state), to: Postgrex.Extensions.JSONB
-  defdelegate decode(state), to: Postgrex.Extensions.JSONB
+  defdelegate matching(state), to: JSONB
+  defdelegate format(state), to: JSONB
+  defdelegate encode(state), to: JSONB
+  defdelegate decode(state), to: JSONB
 end
 
 Postgrex.Types.define(

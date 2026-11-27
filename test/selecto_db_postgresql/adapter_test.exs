@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.AdapterTest do
+  alias Selecto.Output.TypeCoercion
   use ExUnit.Case, async: true
 
   defmodule Pg18MockRepo do
@@ -74,7 +75,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
   end
 
   test "core coercion consumes adapter-normalized native type evidence" do
-    assert Selecto.Output.TypeCoercion.coerce_value(
+    assert TypeCoercion.coerce_value(
              "42",
              "int4",
              :safe,
@@ -82,7 +83,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
              SelectoDBPostgreSQL.Adapter
            ) == 42
 
-    assert Selecto.Output.TypeCoercion.get_elixir_type(
+    assert TypeCoercion.get_elixir_type(
              "jsonb",
              SelectoDBPostgreSQL.Adapter
            ) == :map

@@ -29,10 +29,10 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteTest do
                Adapter.preview_write(:unused, command)
 
       assert sql ==
-               "INSERT INTO \"tasks\" (\"project_id\") SELECT $1 WHERE EXISTS " <>
-                 "(SELECT 1 FROM \"projects\" AS \"selecto_fk_parent\" " <>
-                 "WHERE \"selecto_fk_parent\".\"id\" OPERATOR(pg_catalog.=) $2 " <>
-                 "AND \"selecto_fk_parent\".\"tenant_id\" OPERATOR(pg_catalog.=) $3)"
+               ~s|INSERT INTO "tasks" ("project_id") SELECT $1 WHERE EXISTS | <>
+                 ~s|(SELECT 1 FROM "projects" AS "selecto_fk_parent" | <>
+                 ~s|WHERE "selecto_fk_parent"."id" OPERATOR(pg_catalog.=) $2 | <>
+                 ~s|AND "selecto_fk_parent"."tenant_id" OPERATOR(pg_catalog.=) $3)|
     end
 
     test "an update guard carries its tenant after the predicate parameters" do

@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ReadSettingsIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   # The read_only_reads setting refuses at connect, not as an opaque failure
   # of the first read, and a read-only refusal on a stream carries its message, not the driver error.
   use ExUnit.Case, async: false
@@ -7,7 +8,7 @@ defmodule SelectoDBPostgreSQL.ReadSettingsIntegrationTest do
 
   @moduletag :postgres
 
-  defp options, do: SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+  defp options, do: ConnectionOptions.options()
 
   test "a read_only_reads that is no boolean refuses at connect" do
     previous = Application.get_env(:selecto_db_postgresql, :read_only_reads, :unset)

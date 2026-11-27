@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.CoreFixesTest do
+  alias Selecto.Runtime.Context
   use ExUnit.Case, async: false
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
@@ -57,7 +58,7 @@ defmodule SelectoDBPostgreSQL.CoreFixesTest do
   end
 
   defp base(conn, domain) do
-    Selecto.configure!(domain, Selecto.Runtime.Context.new(Adapter, conn), adapter: Adapter)
+    Selecto.configure!(domain, Context.new(Adapter, conn), adapter: Adapter)
   end
 
   defp rows(query) do

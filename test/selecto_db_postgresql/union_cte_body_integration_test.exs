@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.UnionCteBodyIntegrationTest do
+  alias Selecto.Advanced.CTE
   # A CTE whose body is a set operation, one whose member defines its own CTE,
   # and a top-level union member carrying a WITH.
   use ExUnit.Case, async: false
@@ -53,7 +54,7 @@ defmodule SelectoDBPostgreSQL.UnionCteBodyIntegrationTest do
       right =
         if member_cte? do
           own =
-            Selecto.Advanced.CTE.create_cte(
+            CTE.create_cte(
               "pc",
               fn -> q(ctx) |> Selecto.filter({"id", 2}) |> Selecto.select(["id", "name"]) end,
               columns: ["pid", "pname"]

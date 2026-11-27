@@ -14,6 +14,9 @@ defmodule Mix.Tasks.SelectoDbPostgresql.VerifySql do
   `SELECTO_POSTGRES_TEST_*`/libpq environment variables.
   """
 
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
+  alias SelectoDBPostgreSQL.Verification.RelationalSemantics
+
   @impl Mix.Task
   def run(args) do
     {opts, rest, invalid} = OptionParser.parse(args, strict: [output: :string])
@@ -22,14 +25,14 @@ defmodule Mix.Tasks.SelectoDbPostgresql.VerifySql do
       Mix.raise("usage: mix selecto_db_postgresql.verify_sql [--output PATH]")
     end
 
-    connection_options = SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+    connection_options = ConnectionOptions.options()
 
     case SelectoDBPostgreSQL.Adapter.connect(connection_options) do
       {:ok, connection} ->
         Process.unlink(connection)
 
         try do
-          report = SelectoDBPostgreSQL.Verification.RelationalSemantics.check(connection)
+          report = RelationalSemantics.check(connection)
           print_report(report)
           maybe_write(report, opts[:output])
 

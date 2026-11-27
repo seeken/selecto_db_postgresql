@@ -99,7 +99,7 @@ model, and the user ruling of 2026-11-20 withdrew R63.
 ### Optional raw jsonb results
 
 `Adapter.connect(raw_jsonb: true, ...)` creates a Postgrex connection/pool with
-`SelectoDBPostgreSQL.RawJSONBTypes`. The default is `false`: jsonb objects still
+`types: SelectoDBPostgreSQL.RawJSONBTypes`. The default is `false`: jsonb objects still
 arrive as maps. With the option enabled, non-NULL jsonb values (including array
 elements) arrive as `Jason.Fragment`, preserving PostgreSQL's JSON text for
 Jason output without decoding into Elixir values. Ordinary `json` is unchanged;

@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.ComputedValueIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: false
 
   alias SelectoDBPostgreSQL.Adapter
@@ -7,7 +8,7 @@ defmodule SelectoDBPostgreSQL.ComputedValueIntegrationTest do
 
   setup do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
     on_exit(fn -> if Process.alive?(connection), do: GenServer.stop(connection) end)

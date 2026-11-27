@@ -1,4 +1,6 @@
 defmodule SelectoDBPostgreSQL.CoDomainTest do
+  alias Selecto.Runtime.Context
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: false
   alias SelectoDBPostgreSQL.Adapter
 
@@ -45,7 +47,7 @@ defmodule SelectoDBPostgreSQL.CoDomainTest do
   end
 
   defp target(connection) do
-    Selecto.configure!(target_domain(), Selecto.Runtime.Context.new(Adapter, connection))
+    Selecto.configure!(target_domain(), Context.new(Adapter, connection))
   end
 
   test "lookup plans preserve required filters, bind prefix search, and rank before named ordering" do
@@ -90,7 +92,7 @@ defmodule SelectoDBPostgreSQL.CoDomainTest do
   @tag :postgres
   test "lookup executes scoped, bounded, ranked results through PostgreSQL" do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
     on_exit(fn -> if Process.alive?(connection), do: GenServer.stop(connection) end)

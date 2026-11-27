@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.WriteRollbackIntegrationTest do
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   use ExUnit.Case, async: false
 
   alias Selecto.Write.{Command, Error}
@@ -8,7 +9,7 @@ defmodule SelectoDBPostgreSQL.WriteRollbackIntegrationTest do
 
   setup do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
 

@@ -29,6 +29,15 @@ defmodule Mix.Tasks.Selecto.Bench do
     * `--validate` - enable Selecto domain validation during setup
   """
 
+  alias Ecto.Adapter.Queryable
+  alias Ecto.Adapters.Postgres
+  alias Selecto.Builder.JsonOperations
+  alias Selecto.Builder.Sql
+  alias Selecto.Builder.Sql.Order
+  alias Selecto.Builder.Sql.Select
+  alias Selecto.Builder.Sql.Where
+  alias Selecto.SQL.Params
+
   @default_time 5
   @default_memory_time 1
   @default_iterations 1_000
@@ -67,7 +76,7 @@ defmodule Mix.Tasks.Selecto.Bench do
 
   defp ensure_ecto_available! do
     missing =
-      [Ecto.Query, Ecto.Schema, Ecto.Adapter.Queryable, Ecto.Adapters.Postgres]
+      [Ecto.Query, Ecto.Schema, Queryable, Postgres]
       |> Enum.reject(&Code.ensure_loaded?/1)
 
     if missing != [] do
@@ -181,8 +190,8 @@ defmodule Mix.Tasks.Selecto.Bench do
     joined_selecto_query = joined_selecto_query(joined_selecto)
     simple_ecto_query = bench_queries.simple_query()
     joined_ecto_query = bench_queries.joined_query()
-    simple_sql_components = Selecto.Builder.Sql.benchmark_components(simple_selecto_query)
-    joined_sql_components = Selecto.Builder.Sql.benchmark_components(joined_selecto_query)
+    simple_sql_components = Sql.benchmark_components(simple_selecto_query)
+    joined_sql_components = Sql.benchmark_components(joined_selecto_query)
 
     %{
       ecto_simple_build: &bench_queries.simple_query/0,
@@ -195,19 +204,19 @@ defmodule Mix.Tasks.Selecto.Bench do
       selecto_simple_clause_where: fn -> build_where_clause(simple_selecto_query) end,
       selecto_simple_clause_order: fn -> build_order_clause(simple_selecto_query) end,
       selecto_simple_stage_join_order: fn ->
-        Selecto.Builder.Sql.benchmark_join_order(
+        Sql.benchmark_join_order(
           simple_selecto_query,
           simple_sql_components.requested_joins
         )
       end,
       selecto_simple_stage_from: fn ->
-        Selecto.Builder.Sql.benchmark_build_from(
+        Sql.benchmark_build_from(
           simple_selecto_query,
           simple_sql_components.joins_in_order
         )
       end,
       selecto_simple_stage_finalize: fn ->
-        Selecto.SQL.Params.finalize(simple_sql_components.final_query_iodata,
+        Params.finalize(simple_sql_components.final_query_iodata,
           adapter: simple_sql_components.adapter
         )
       end,
@@ -217,19 +226,19 @@ defmodule Mix.Tasks.Selecto.Bench do
       selecto_joined_clause_where: fn -> build_where_clause(joined_selecto_query) end,
       selecto_joined_clause_order: fn -> build_order_clause(joined_selecto_query) end,
       selecto_joined_stage_join_order: fn ->
-        Selecto.Builder.Sql.benchmark_join_order(
+        Sql.benchmark_join_order(
           joined_selecto_query,
           joined_sql_components.requested_joins
         )
       end,
       selecto_joined_stage_from: fn ->
-        Selecto.Builder.Sql.benchmark_build_from(
+        Sql.benchmark_build_from(
           joined_selecto_query,
           joined_sql_components.joins_in_order
         )
       end,
       selecto_joined_stage_finalize: fn ->
-        Selecto.SQL.Params.finalize(joined_sql_components.final_query_iodata,
+        Params.finalize(joined_sql_components.final_query_iodata,
           adapter: joined_sql_components.adapter
         )
       end
@@ -239,7 +248,7 @@ defmodule Mix.Tasks.Selecto.Bench do
   defp build_select_clause(selecto) do
     {aliases, joins, selects_iodata, params} =
       selecto.set.selected
-      |> Enum.map(fn selector -> Selecto.Builder.Sql.Select.build(selecto, selector, %{}) end)
+      |> Enum.map(fn selector -> Select.build(selecto, selector, %{}) end)
       |> Enum.reduce({[], [], [], []}, fn {select_iodata, join, param, as},
                                           {aliases, joins, selects, params} ->
         {[as | aliases], [join | joins], [select_iodata | selects], Enum.reverse(param, params)}
@@ -254,11 +263,11 @@ defmodule Mix.Tasks.Selecto.Bench do
   end
 
   defp build_where_clause(selecto) do
-    Selecto.Builder.Sql.Where.build(selecto, {:and, where_filters_for(selecto)})
+    Where.build(selecto, {:and, where_filters_for(selecto)})
   end
 
   defp build_order_clause(selecto) do
-    Selecto.Builder.Sql.Order.build(selecto)
+    Order.build(selecto)
   end
 
   defp where_filters_for(selecto) do
@@ -284,7 +293,7 @@ defmodule Mix.Tasks.Selecto.Bench do
 
         json_specs when is_list(json_specs) ->
           Enum.map(json_specs, fn spec ->
-            {:raw_sql_filter, Selecto.Builder.JsonOperations.build_json_filter(spec)}
+            {:raw_sql_filter, JsonOperations.build_json_filter(spec)}
           end)
       end
 
@@ -429,9 +438,9 @@ defmodule Mix.Tasks.Selecto.Bench do
 
         def compile_to_sql(queryable) do
           {query, _cast_params, dump_params} =
-            Ecto.Adapter.Queryable.plan_query(:all, Ecto.Adapters.Postgres, queryable)
+            Queryable.plan_query(:all, Postgres, queryable)
 
-          {:cache, {_cache_key, sql}} = Ecto.Adapters.Postgres.prepare(:all, query)
+          {:cache, {_cache_key, sql}} = Postgres.prepare(:all, query)
           {sql, dump_params}
         end
       end

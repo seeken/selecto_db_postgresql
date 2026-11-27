@@ -1,4 +1,5 @@
 defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
+  alias Selecto.Advanced.CTE
   # An ad-hoc join's table and a subquery join's tables are relations of the
   # read like the domain's own: resolved against the reset search_path, pinned,
   # and refused where the host's path would read another one (R23b, R59).
@@ -403,7 +404,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
         do: {:ok, _} = Adapter.execute(ctx.connection, sql, [], [])
 
     spec =
-      Selecto.Advanced.CTE.create_cte(
+      CTE.create_cte(
         shadow,
         fn ->
           Selecto.configure!(products(ctx), ctx.connection, adapter: Adapter)

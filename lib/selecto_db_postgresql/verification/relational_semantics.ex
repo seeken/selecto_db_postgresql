@@ -135,9 +135,8 @@ defmodule SelectoDBPostgreSQL.Verification.RelationalSemantics do
     result =
       with :ok <- maybe_load_rows(connection, left_rows, right_rows, reload?),
            {:ok, actual} <- execute_selecto(connection, verification_case.query),
-           expected <- interpret(verification_case.query, left_rows, right_rows),
-           :ok <- compare(verification_case.query, actual, expected) do
-        :ok
+           expected <- interpret(verification_case.query, left_rows, right_rows) do
+        compare(verification_case.query, actual, expected)
       end
 
     case result do
@@ -227,9 +226,8 @@ defmodule SelectoDBPostgreSQL.Verification.RelationalSemantics do
              [],
              []
            ),
-         :ok <- insert_left_rows(connection, left_rows),
-         :ok <- insert_right_rows(connection, right_rows) do
-      :ok
+         :ok <- insert_left_rows(connection, left_rows) do
+      insert_right_rows(connection, right_rows)
     end
   end
 

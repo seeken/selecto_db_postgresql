@@ -1,6 +1,8 @@
 defmodule SelectoDBPostgreSQL.DeclaredSchema do
   @moduledoc false
 
+  alias Selecto.Domain.Relations
+
   # Relations a domain declares a schema for (`source_schema`, or the schema
   # its query inherits from a root that declares one, R59) are written with it
   # in the statement a read runs: Selecto compiles relation names plainly, and
@@ -34,7 +36,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
     selecto
     |> Selecto.Executor.read_queries()
     |> Enum.any?(fn query ->
-      root_schema(query) != nil or map_size(Selecto.Domain.Relations.schemas(query)) > 0
+      root_schema(query) != nil or map_size(Relations.schemas(query)) > 0
     end)
   end
 
@@ -65,7 +67,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
 
   defp query_requests(%{query: query, roots: roots} = scope) do
     root = Enum.find_value(roots, &root_schema/1)
-    declared = Selecto.Domain.Relations.schemas(query)
+    declared = Relations.schemas(query)
 
     case Enum.find(declared, &match?({_table, :conflict}, &1)) do
       {table, :conflict} ->
@@ -360,36 +362,40 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
 
   # SEARCH { DEPTH | BREADTH } FIRST BY col [, ...] SET col
   defp skip_search(tokens) do
-    with {:ok, rest} <- word(tokens, "SEARCH") do
-      with [{:id, _order} | rest] <- rest,
-           {:ok, rest} <- word(rest, "FIRST"),
-           {:ok, rest} <- word(rest, "BY"),
-           {:ok, rest} <- skip_names(rest),
-           {:ok, rest} <- word(rest, "SET"),
-           [{kind, _} | rest] when kind in [:id, :qid] <- rest do
-        {:ok, rest}
-      else
-        _other -> :error
-      end
-    else
-      :error -> {:ok, tokens}
+    case word(tokens, "SEARCH") do
+      {:ok, rest} ->
+        with [{:id, _order} | rest] <- rest,
+             {:ok, rest} <- word(rest, "FIRST"),
+             {:ok, rest} <- word(rest, "BY"),
+             {:ok, rest} <- skip_names(rest),
+             {:ok, rest} <- word(rest, "SET"),
+             [{kind, _} | rest] when kind in [:id, :qid] <- rest do
+          {:ok, rest}
+        else
+          _other -> :error
+        end
+
+      :error ->
+        {:ok, tokens}
     end
   end
 
   # CYCLE col [, ...] SET col [TO value DEFAULT value] USING col
   defp skip_cycle(tokens) do
-    with {:ok, rest} <- word(tokens, "CYCLE") do
-      with {:ok, rest} <- skip_names(rest),
-           {:ok, rest} <- word(rest, "SET"),
-           [{kind, _} | rest] when kind in [:id, :qid] <- rest,
-           {:ok, rest} <- skip_to_using(rest),
-           [{kind2, _} | rest] when kind2 in [:id, :qid] <- rest do
-        {:ok, rest}
-      else
-        _other -> :error
-      end
-    else
-      :error -> {:ok, tokens}
+    case word(tokens, "CYCLE") do
+      {:ok, rest} ->
+        with {:ok, rest} <- skip_names(rest),
+             {:ok, rest} <- word(rest, "SET"),
+             [{kind, _} | rest] when kind in [:id, :qid] <- rest,
+             {:ok, rest} <- skip_to_using(rest),
+             [{kind2, _} | rest] when kind2 in [:id, :qid] <- rest do
+          {:ok, rest}
+        else
+          _other -> :error
+        end
+
+      :error ->
+        {:ok, tokens}
     end
   end
 

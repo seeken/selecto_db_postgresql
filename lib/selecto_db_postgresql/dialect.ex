@@ -1,27 +1,29 @@
 defmodule SelectoDBPostgreSQL.Dialect do
   @moduledoc false
 
-  @behaviour Selecto.DB.Dialect
-
-  alias Selecto.Dialect.TextSearch.{Predicate, Rank}
-  alias Selecto.Dialect.Text.Normalization, as: TextNormalization
-  alias Selecto.Dialect.Predicate.Comparison
+  alias Selecto.DB.Dialect, as: DBDialect
   alias Selecto.Dialect.Bucket.Expression, as: BucketExpression
   alias Selecto.Dialect.Collection.Operation, as: CollectionOperation
   alias Selecto.Dialect.DateTime.Operation, as: DateTimeOperation
   alias Selecto.Dialect.Hierarchy.Adjacency
+  alias Selecto.Dialect.Json.ArrayContains
+  alias Selecto.Dialect.Json.ArrayContainsAll
+  alias Selecto.Dialect.Json.Contains
+  alias Selecto.Dialect.Json.Extraction
+  alias Selecto.Dialect.Json.KeyExists
+  alias Selecto.Dialect.Json.Operation
+  alias Selecto.Dialect.Predicate.Comparison
   alias Selecto.Dialect.TableFunction.Join, as: TableFunctionJoin
+  alias Selecto.Dialect.Text.Normalization, as: TextNormalization
+  alias Selecto.Dialect.TextSearch.Predicate
+  alias Selecto.Dialect.TextSearch.Rank
+  alias Selecto.Dialect.View.Definition
+  alias Selecto.Dialect.View.Index
+  alias Selecto.Dialect.View.Refresh
   alias Selecto.Dialect.Window.FrameBoundary
-  alias Selecto.Dialect.View.{Definition, Index, Refresh}
+  alias Selecto.SQL.QualifiedIdentifier
 
-  alias Selecto.Dialect.Json.{
-    ArrayContains,
-    ArrayContainsAll,
-    Contains,
-    Extraction,
-    KeyExists,
-    Operation
-  }
+  @behaviour DBDialect
 
   @computed_cast_types %{
     "string" => "TEXT",
@@ -32,7 +34,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
     "utc_datetime" => "TIMESTAMPTZ"
   }
 
-  if {:render_instant_comparison, 2} in Selecto.DB.Dialect.behaviour_info(:callbacks) do
+  if {:render_instant_comparison, 2} in DBDialect.behaviour_info(:callbacks) do
     @impl true
   end
 
@@ -92,7 +94,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
 
   # Older Core pins do not declare this optional callback. A module-tagged map
   # with the exact fragment shape lets this companion ship before newer Core.
-  if {:render_computed_value, 2} in Selecto.DB.Dialect.behaviour_info(:callbacks) do
+  if {:render_computed_value, 2} in DBDialect.behaviour_info(:callbacks) do
     @impl true
   end
 
@@ -376,60 +378,75 @@ defmodule SelectoDBPostgreSQL.Dialect do
   def render_datetime_operation(%DateTimeOperation{} = operation, _selecto) do
     expression = datetime_expression(operation)
 
-    case operation.operation do
-      :current_timestamp ->
-        {:ok, "NOW()"}
+    datetime_operation(operation, expression)
+  end
 
-      :truncate ->
-        {:ok, ["DATE_TRUNC('", Atom.to_string(operation.part), "', ", expression, ")"]}
+  defp datetime_operation(%DateTimeOperation{operation: :current_timestamp}, _expression) do
+    {:ok, "NOW()"}
+  end
 
-      :age when is_nil(operation.second_expression) ->
-        {:ok, ["AGE(", expression, ")"]}
+  defp datetime_operation(%DateTimeOperation{operation: :truncate} = operation, expression) do
+    {:ok, ["DATE_TRUNC('", Atom.to_string(operation.part), "', ", expression, ")"]}
+  end
 
-      :age ->
-        {:ok, ["AGE(", expression, ", ", operation.second_expression, ")"]}
+  defp datetime_operation(%DateTimeOperation{operation: :age} = operation, expression)
+       when is_nil(operation.second_expression) do
+    {:ok, ["AGE(", expression, ")"]}
+  end
 
-      :extract_part when operation.part == :weekday_sunday_one ->
-        {:ok, ["CAST(TO_CHAR(", expression, ", 'D') AS INTEGER)"]}
+  defp datetime_operation(%DateTimeOperation{operation: :age} = operation, expression) do
+    {:ok, ["AGE(", expression, ", ", operation.second_expression, ")"]}
+  end
 
-      :extract_part ->
-        {:ok, ["DATE_PART('", Atom.to_string(operation.part), "', ", expression, ")"]}
+  defp datetime_operation(%DateTimeOperation{operation: :extract_part} = operation, expression)
+       when operation.part == :weekday_sunday_one do
+    {:ok, ["CAST(TO_CHAR(", expression, ", 'D') AS INTEGER)"]}
+  end
 
-      :format ->
-        format = operation.options |> Map.fetch!(:format) |> to_string() |> escape_literal()
-        {:ok, ["TO_CHAR(", expression, ", '", format, "')"]}
+  defp datetime_operation(%DateTimeOperation{operation: :extract_part} = operation, expression) do
+    {:ok, ["DATE_PART('", Atom.to_string(operation.part), "', ", expression, ")"]}
+  end
 
-      :elapsed_days ->
-        {:ok, ["CURRENT_DATE - DATE(", expression, ")"]}
+  defp datetime_operation(%DateTimeOperation{operation: :format} = operation, expression) do
+    format = operation.options |> Map.fetch!(:format) |> to_string() |> escape_literal()
+    {:ok, ["TO_CHAR(", expression, ", '", format, "')"]}
+  end
 
-      :temporal_cutoff ->
-        amount = Map.fetch!(operation.options, :amount)
+  defp datetime_operation(%DateTimeOperation{operation: :elapsed_days}, expression) do
+    {:ok, ["CURRENT_DATE - DATE(", expression, ")"]}
+  end
 
-        clock =
-          case Map.fetch!(operation.options, :clock) do
-            :current_date -> "CURRENT_DATE"
-            :current_timestamp -> "NOW()"
-          end
+  defp datetime_operation(
+         %DateTimeOperation{operation: :temporal_cutoff} = operation,
+         _expression
+       ) do
+    amount = Map.fetch!(operation.options, :amount)
 
-        {:ok,
-         {[
-            operation.expression,
-            " > (",
-            clock,
-            " - (",
-            {:param, amount},
-            " * INTERVAL '1 ",
-            Atom.to_string(operation.part),
-            "'))"
-          ], [amount]}}
+    clock =
+      case Map.fetch!(operation.options, :clock) do
+        :current_date -> "CURRENT_DATE"
+        :current_timestamp -> "NOW()"
+      end
 
-      unsupported ->
-        {:error,
-         Selecto.Error.validation_error("PostgreSQL does not support this datetime operation", %{
-           operation: unsupported,
-           unsupported_feature: :datetime_operation
-         })}
-    end
+    {:ok,
+     {[
+        operation.expression,
+        " > (",
+        clock,
+        " - (",
+        {:param, amount},
+        " * INTERVAL '1 ",
+        Atom.to_string(operation.part),
+        "'))"
+      ], [amount]}}
+  end
+
+  defp datetime_operation(%DateTimeOperation{operation: unsupported}, _expression) do
+    {:error,
+     Selecto.Error.validation_error("PostgreSQL does not support this datetime operation", %{
+       operation: unsupported,
+       unsupported_feature: :datetime_operation
+     })}
   end
 
   defp datetime_expression(%DateTimeOperation{} = operation) do
@@ -704,9 +721,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
 
         articles ->
           pattern =
-            articles
-            |> Enum.map(&Regex.escape/1)
-            |> Enum.join("|")
+            Enum.map_join(articles, "|", &Regex.escape/1)
 
           [
             "REGEXP_REPLACE(",
@@ -843,206 +858,248 @@ defmodule SelectoDBPostgreSQL.Dialect do
 
   @impl true
   def render_json_operation(%Operation{} = operation, selecto) do
-    case operation.operation do
-      :json_extract ->
-        operation_extraction(operation, false, selecto)
+    json_operation(operation, selecto)
+  end
 
-      :json_extract_text ->
-        operation_extraction(operation, true, selecto)
+  defp json_operation(%Operation{operation: :json_extract} = operation, selecto) do
+    operation_extraction(operation, false, selecto)
+  end
 
-      :json_contains ->
-        render_json_contains(operation_contains(operation), selecto)
+  defp json_operation(%Operation{operation: :json_extract_text} = operation, selecto) do
+    operation_extraction(operation, true, selecto)
+  end
 
-      :json_contained ->
-        encoded = operation.value |> Jason.encode!() |> escape_literal()
-        {:ok, [operation_column(operation), " <@ '", encoded, "'::jsonb"]}
+  defp json_operation(%Operation{operation: :json_contains} = operation, selecto) do
+    render_json_contains(operation_contains(operation), selecto)
+  end
 
-      kind when kind in [:json_exists, :json_path_exists] ->
-        render_json_key_exists(operation_key_exists(operation), selecto)
+  defp json_operation(%Operation{operation: :json_contained} = operation, _selecto) do
+    encoded = operation.value |> Jason.encode!() |> escape_literal()
+    {:ok, [operation_column(operation), " <@ '", encoded, "'::jsonb"]}
+  end
 
-      :json_agg ->
-        order_by = Map.get(operation.options, :order_by_sql, [])
-        suffix = if order_by == [], do: [], else: [" ORDER BY ", order_by]
-        {:ok, ["json_agg(", operation_column(operation), suffix, ")"]}
+  defp json_operation(%Operation{operation: kind} = operation, selecto)
+       when kind in [:json_exists, :json_path_exists] do
+    render_json_key_exists(operation_key_exists(operation), selecto)
+  end
 
-      :json_object_agg ->
-        {:ok,
-         [
-           "json_object_agg(",
-           operation_field(operation, :key_sql, operation.key_field),
-           ", ",
-           operation_field(operation, :value_sql, operation.value_field),
-           ")"
-         ]}
+  defp json_operation(%Operation{operation: :json_agg} = operation, _selecto) do
+    order_by = Map.get(operation.options, :order_by_sql, [])
+    suffix = if order_by == [], do: [], else: [" ORDER BY ", order_by]
+    {:ok, ["json_agg(", operation_column(operation), suffix, ")"]}
+  end
 
-      :json_build_object ->
-        {:ok, ["json_build_object(", operation_pairs(operation), ")"]}
+  defp json_operation(%Operation{operation: :json_object_agg} = operation, _selecto) do
+    {:ok,
+     [
+       "json_object_agg(",
+       operation_field(operation, :key_sql, operation.key_field),
+       ", ",
+       operation_field(operation, :value_sql, operation.value_field),
+       ")"
+     ]}
+  end
 
-      :json_build_array ->
-        {:ok, ["json_build_array(", json_values(operation.value), ")"]}
+  defp json_operation(%Operation{operation: :json_build_object} = operation, _selecto) do
+    {:ok, ["json_build_object(", operation_pairs(operation), ")"]}
+  end
 
-      :json_exact_decimal_value ->
-        {:ok, ["CAST(", operation_column(operation), " AS text)"]}
+  defp json_operation(%Operation{operation: :json_build_array} = operation, _selecto) do
+    {:ok, ["json_build_array(", json_values(operation.value), ")"]}
+  end
 
-      :json_empty_array ->
-        {:ok, "'[]'::json"}
+  defp json_operation(%Operation{operation: :json_exact_decimal_value} = operation, _selecto) do
+    {:ok, ["CAST(", operation_column(operation), " AS text)"]}
+  end
 
-      :json_set ->
-        {:ok,
-         [
-           "JSONB_SET(",
-           operation_column(operation),
-           ", ",
-           postgres_path(operation.path),
-           ", ",
-           json_value(operation.value),
-           ")"
-         ]}
+  defp json_operation(%Operation{operation: :json_empty_array}, _selecto) do
+    {:ok, "'[]'::json"}
+  end
 
-      :json_remove ->
-        {:ok, [operation_column(operation), " #- ", postgres_path(operation.path)]}
+  defp json_operation(%Operation{operation: :json_set} = operation, _selecto) do
+    {:ok,
+     [
+       "JSONB_SET(",
+       operation_column(operation),
+       ", ",
+       postgres_path(operation.path),
+       ", ",
+       json_value(operation.value),
+       ")"
+     ]}
+  end
 
-      :json_typeof ->
-        {:ok, ["JSONB_TYPEOF(", operation_column(operation), ")"]}
+  defp json_operation(%Operation{operation: :json_remove} = operation, _selecto) do
+    {:ok, [operation_column(operation), " #- ", postgres_path(operation.path)]}
+  end
 
-      :json_array_length ->
-        {:ok, ["JSONB_ARRAY_LENGTH(", operation_column(operation), ")"]}
-    end
+  defp json_operation(%Operation{operation: :json_typeof} = operation, _selecto) do
+    {:ok, ["JSONB_TYPEOF(", operation_column(operation), ")"]}
+  end
+
+  defp json_operation(%Operation{operation: :json_array_length} = operation, _selecto) do
+    {:ok, ["JSONB_ARRAY_LENGTH(", operation_column(operation), ")"]}
+  end
+
+  defp json_operation(operation, _selecto) do
+    raise CaseClauseError, term: operation.operation
   end
 
   @impl true
   def render_collection_operation(%CollectionOperation{} = operation, _selecto) do
-    case operation.operation do
-      kind when kind in [:array_agg, :array_agg_distinct] ->
-        distinct = if operation.distinct, do: "DISTINCT ", else: ""
-        {:ok, ["ARRAY_AGG(", distinct, operation.column, order_by(operation.order_by), ")"]}
+    collection_operation(operation)
+  end
 
-      :string_agg ->
-        delimiter = Map.get(operation.options, :delimiter, ",")
-        distinct = if operation.distinct, do: "DISTINCT ", else: ""
+  defp collection_operation(%CollectionOperation{operation: kind} = operation)
+       when kind in [:array_agg, :array_agg_distinct] do
+    distinct = if operation.distinct, do: "DISTINCT ", else: ""
+    {:ok, ["ARRAY_AGG(", distinct, operation.column, order_by(operation.order_by), ")"]}
+  end
 
+  defp collection_operation(%CollectionOperation{operation: :string_agg} = operation) do
+    delimiter = Map.get(operation.options, :delimiter, ",")
+    distinct = if operation.distinct, do: "DISTINCT ", else: ""
+
+    {:ok,
+     {[
+        "STRING_AGG(",
+        distinct,
+        operation.column,
+        ", ",
+        {:param, delimiter},
+        order_by(operation.order_by),
+        ")"
+      ], [delimiter]}}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: kind} = operation)
+       when kind in [:array_contains, :array_contained, :array_overlap, :array_eq] do
+    operator = collection_operator(kind)
+
+    {:ok, {[operation.column, " ", operator, " ", {:param, operation.value}], [operation.value]}}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_length} = operation) do
+    {:ok, ["ARRAY_LENGTH(", operation.column, ", ", Integer.to_string(operation.dimension), ")"]}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :cardinality} = operation) do
+    {:ok, ["CARDINALITY(", operation.column, ")"]}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: kind} = operation)
+       when kind in [:array_ndims, :array_dims] do
+    {:ok, [kind |> Atom.to_string() |> String.upcase(), "(", operation.column, ")"]}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array} = operation) do
+    elements = operation.value || []
+
+    {:ok, {["ARRAY[", Enum.intersperse(Enum.map(elements, &{:param, &1}), ", "), "]"], elements}}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_constructor} = operation) do
+    {:ok, ["ARRAY[", operation.value || [], "]"]}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_fill} = operation) do
+    dimensions = Map.get(operation.options, :dimensions)
+
+    {:ok,
+     {["ARRAY_FILL(", {:param, operation.value}, ", ", {:param, dimensions}, ")"],
+      [operation.value, dimensions]}}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_append} = operation) do
+    one_param_function("ARRAY_APPEND", operation.column, operation.value)
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_prepend} = operation) do
+    {:ok,
+     {["ARRAY_PREPEND(", {:param, operation.value}, ", ", operation.column, ")"],
+      [operation.value]}}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_cat} = operation) do
+    case Map.fetch(operation.options, :value_expression) do
+      {:ok, value_expression} ->
+        {:ok, ["ARRAY_CAT(", operation.column, ", ", value_expression, ")"]}
+
+      :error ->
+        one_param_function("ARRAY_CAT", operation.column, operation.value)
+    end
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_position} = operation) do
+    case Map.fetch(operation.options, :start) do
+      {:ok, start} ->
         {:ok,
          {[
-            "STRING_AGG(",
-            distinct,
-            operation.column,
-            ", ",
-            {:param, delimiter},
-            order_by(operation.order_by),
-            ")"
-          ], [delimiter]}}
-
-      kind when kind in [:array_contains, :array_contained, :array_overlap, :array_eq] ->
-        operator = collection_operator(kind)
-
-        {:ok,
-         {[operation.column, " ", operator, " ", {:param, operation.value}], [operation.value]}}
-
-      :array_length ->
-        {:ok,
-         ["ARRAY_LENGTH(", operation.column, ", ", Integer.to_string(operation.dimension), ")"]}
-
-      :cardinality ->
-        {:ok, ["CARDINALITY(", operation.column, ")"]}
-
-      kind when kind in [:array_ndims, :array_dims] ->
-        {:ok, [kind |> Atom.to_string() |> String.upcase(), "(", operation.column, ")"]}
-
-      :array ->
-        elements = operation.value || []
-
-        {:ok,
-         {["ARRAY[", Enum.intersperse(Enum.map(elements, &{:param, &1}), ", "), "]"], elements}}
-
-      :array_constructor ->
-        {:ok, ["ARRAY[", operation.value || [], "]"]}
-
-      :array_fill ->
-        dimensions = Map.get(operation.options, :dimensions)
-
-        {:ok,
-         {["ARRAY_FILL(", {:param, operation.value}, ", ", {:param, dimensions}, ")"],
-          [operation.value, dimensions]}}
-
-      :array_append ->
-        one_param_function("ARRAY_APPEND", operation.column, operation.value)
-
-      :array_prepend ->
-        {:ok,
-         {["ARRAY_PREPEND(", {:param, operation.value}, ", ", operation.column, ")"],
-          [operation.value]}}
-
-      :array_cat ->
-        case Map.fetch(operation.options, :value_expression) do
-          {:ok, value_expression} ->
-            {:ok, ["ARRAY_CAT(", operation.column, ", ", value_expression, ")"]}
-
-          :error ->
-            one_param_function("ARRAY_CAT", operation.column, operation.value)
-        end
-
-      :array_position ->
-        case Map.fetch(operation.options, :start) do
-          {:ok, start} ->
-            {:ok,
-             {[
-                "ARRAY_POSITION(",
-                operation.column,
-                ", ",
-                {:param, operation.value},
-                ", ",
-                {:param, start},
-                ")"
-              ], [operation.value, start]}}
-
-          :error ->
-            one_param_function("ARRAY_POSITION", operation.column, operation.value)
-        end
-
-      :array_positions ->
-        one_param_function("ARRAY_POSITIONS", operation.column, operation.value)
-
-      :array_remove ->
-        one_param_function("ARRAY_REMOVE", operation.column, operation.value)
-
-      :array_replace ->
-        new_value = Map.get(operation.options, :new_value)
-
-        {:ok,
-         {[
-            "ARRAY_REPLACE(",
+            "ARRAY_POSITION(",
             operation.column,
             ", ",
             {:param, operation.value},
             ", ",
-            {:param, new_value},
+            {:param, start},
             ")"
-          ], [operation.value, new_value]}}
+          ], [operation.value, start]}}
 
-      :unnest ->
-        suffix = if Map.get(operation.options, :with_ordinality), do: " WITH ORDINALITY", else: ""
-        {:ok, ["UNNEST(", operation.column, ")", suffix]}
-
-      :array_to_string ->
-        collection_transform("ARRAY_TO_STRING", operation)
-
-      :string_to_array ->
-        collection_transform("STRING_TO_ARRAY", operation)
-
-      kind when kind in [:array_union, :array_intersect, :array_except] ->
-        function = kind |> Atom.to_string() |> String.upcase()
-        one_param_function(function, operation.column, operation.value)
-
-      operation_name ->
-        {:error,
-         Selecto.Error.validation_error(
-           "PostgreSQL does not support this collection operation",
-           %{
-             operation: operation_name,
-             unsupported_feature: :collection_operation
-           }
-         )}
+      :error ->
+        one_param_function("ARRAY_POSITION", operation.column, operation.value)
     end
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_positions} = operation) do
+    one_param_function("ARRAY_POSITIONS", operation.column, operation.value)
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_remove} = operation) do
+    one_param_function("ARRAY_REMOVE", operation.column, operation.value)
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_replace} = operation) do
+    new_value = Map.get(operation.options, :new_value)
+
+    {:ok,
+     {[
+        "ARRAY_REPLACE(",
+        operation.column,
+        ", ",
+        {:param, operation.value},
+        ", ",
+        {:param, new_value},
+        ")"
+      ], [operation.value, new_value]}}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :unnest} = operation) do
+    suffix = if Map.get(operation.options, :with_ordinality), do: " WITH ORDINALITY", else: ""
+    {:ok, ["UNNEST(", operation.column, ")", suffix]}
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :array_to_string} = operation) do
+    collection_transform("ARRAY_TO_STRING", operation)
+  end
+
+  defp collection_operation(%CollectionOperation{operation: :string_to_array} = operation) do
+    collection_transform("STRING_TO_ARRAY", operation)
+  end
+
+  defp collection_operation(%CollectionOperation{operation: kind} = operation)
+       when kind in [:array_union, :array_intersect, :array_except] do
+    function = kind |> Atom.to_string() |> String.upcase()
+    one_param_function(function, operation.column, operation.value)
+  end
+
+  defp collection_operation(%CollectionOperation{operation: operation_name}) do
+    {:error,
+     Selecto.Error.validation_error(
+       "PostgreSQL does not support this collection operation",
+       %{
+         operation: operation_name,
+         unsupported_feature: :collection_operation
+       }
+     )}
   end
 
   @impl true
@@ -1176,7 +1233,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
      [
        create,
        " ",
-       Selecto.SQL.QualifiedIdentifier.quote!(
+       QualifiedIdentifier.quote!(
          definition.database_name,
          SelectoDBPostgreSQL.Adapter
        ),
@@ -1195,7 +1252,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
        "REFRESH MATERIALIZED VIEW",
        concurrently,
        " ",
-       Selecto.SQL.QualifiedIdentifier.quote!(refresh.database_name, SelectoDBPostgreSQL.Adapter),
+       QualifiedIdentifier.quote!(refresh.database_name, SelectoDBPostgreSQL.Adapter),
        ";"
      ]}
   end
@@ -1217,7 +1274,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
        " ",
        SelectoDBPostgreSQL.Adapter.quote_identifier(index.index_name),
        " ON ",
-       Selecto.SQL.QualifiedIdentifier.quote!(index.database_name, SelectoDBPostgreSQL.Adapter),
+       QualifiedIdentifier.quote!(index.database_name, SelectoDBPostgreSQL.Adapter),
        " (",
        columns,
        ");"
@@ -1521,11 +1578,9 @@ defmodule SelectoDBPostgreSQL.Dialect do
   end
 
   defp safe_existing_atom(field) when is_binary(field) do
-    try do
-      String.to_existing_atom(field)
-    rescue
-      ArgumentError -> nil
-    end
+    String.to_existing_atom(field)
+  rescue
+    ArgumentError -> nil
   end
 
   defp safe_existing_atom(_field), do: nil

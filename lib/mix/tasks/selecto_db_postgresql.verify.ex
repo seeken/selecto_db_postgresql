@@ -12,6 +12,11 @@ defmodule Mix.Tasks.SelectoDbPostgresql.Verify do
   Exit status is non-zero if any model produces a counterexample.
   """
 
+  alias SelectoDBPostgreSQL.Verification.AdapterSafety
+  alias SelectoDBPostgreSQL.Verification.PoolProtocol
+  alias SelectoDBPostgreSQL.Verification.StreamProtocol
+  alias SelectoDBPostgreSQL.Verification.TransactionProtocol
+
   @impl Mix.Task
   def run(args) do
     {opts, rest, invalid} = OptionParser.parse(args, strict: [output: :string])
@@ -21,10 +26,10 @@ defmodule Mix.Tasks.SelectoDbPostgresql.Verify do
     end
 
     reports = [
-      SelectoDBPostgreSQL.Verification.AdapterSafety.check(),
-      SelectoDBPostgreSQL.Verification.TransactionProtocol.check(),
-      SelectoDBPostgreSQL.Verification.StreamProtocol.check(),
-      SelectoDBPostgreSQL.Verification.PoolProtocol.check()
+      AdapterSafety.check(),
+      TransactionProtocol.check(),
+      StreamProtocol.check(),
+      PoolProtocol.check()
     ]
 
     Enum.each(reports, &print_report/1)

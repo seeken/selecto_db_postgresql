@@ -4,6 +4,8 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteIntegrationTest do
   attempt is followed by a read of every tenant's rows.
   """
 
+  alias SelectoDBPostgreSQL.Verification.ConnectionOptions
+
   use ExUnit.Case, async: false
 
   alias Selecto.Write.{Command, Error, Result}
@@ -13,7 +15,7 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteIntegrationTest do
 
   setup do
     {:ok, connection} =
-      Adapter.connect(SelectoDBPostgreSQL.Verification.ConnectionOptions.options())
+      Adapter.connect(ConnectionOptions.options())
 
     Process.unlink(connection)
 
@@ -186,7 +188,7 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteIntegrationTest do
     end
 
     test "a pool query exception exposes no SQL or parameters" do
-      connection_options = SelectoDBPostgreSQL.Verification.ConnectionOptions.options()
+      connection_options = ConnectionOptions.options()
 
       assert {:ok, pool_ref} =
                Selecto.ConnectionPool.start_pool(connection_options,
