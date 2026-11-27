@@ -1,8 +1,10 @@
 defmodule SelectoDBPostgreSQL.WireTrace do
   @moduledoc false
   # What a call sent: every `Postgrex.query/4` the calling process made, and
-  # the payload of every socket send made meanwhile by any process (one send
-  # is one round trip: Postgrex writes a whole message group at once).
+  # the payload of every socket send made by that same invocation process.
+  # DBConnection runs Postgrex I/O in its borrower; unrelated pool processes
+  # may ping or query during this span and must not enter its frame count.
+  # One send is one round trip: Postgrex writes a whole message group at once.
 
   def calls(fun) do
     Code.ensure_loaded!(Postgrex)
@@ -32,14 +34,14 @@ defmodule SelectoDBPostgreSQL.WireTrace do
       1 = :erlang.trace_pattern(mfa, true, [:global])
     end)
 
-    :erlang.trace(:all, true, [:call, {:tracer, tracer}])
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
 
     result =
       try do
         fun.()
       after
-        :erlang.trace(:all, false, [:call])
-        await_delivery(:all)
+        :erlang.trace(self(), false, [:call])
+        await_delivery(self())
         Enum.each(patterns, &:erlang.trace_pattern(&1, false, [:global]))
       end
 
