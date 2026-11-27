@@ -18,7 +18,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
            {:ok, node_statements, used_merge?} <-
              preview_node(materialized, server_major, results, opts) do
         next_results = Map.merge(results, Materializer.symbolic_results(materialized))
-        merge_nodes = if used_merge?, do: merge_nodes ++ [node.id], else: merge_nodes
+        merge_nodes = append_merge_node(merge_nodes, node.id, used_merge?)
         {:cont, {:ok, statements ++ node_statements, next_results, merge_nodes}}
       else
         {:error, _} = error -> {:halt, error}
@@ -42,6 +42,9 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
         error
     end
   end
+
+  defp append_merge_node(nodes, id, used_merge?),
+    do: if(used_merge?, do: nodes ++ [id], else: nodes)
 
   @spec merge_eligible?(Node.t(), pos_integer()) :: boolean()
   def merge_eligible?(%Node{strategy: :sync, rows: rows} = node, server_major)
@@ -293,10 +296,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
                                                                   {:ok, texts, params, next} ->
       case WriteCompiler.compile_value(normalize_source_value(value), opts, next) do
         {:ok, compiled} ->
-          text =
-            if compiled.params == [],
-              do: compiled.text,
-              else: compiled.text <> postgres_cast(type)
+          text = cast_source_parameter(compiled, type)
 
           {:cont,
            {:ok, texts ++ [text], params ++ compiled.params, next + length(compiled.params)}}
@@ -310,6 +310,9 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
       error -> error
     end
   end
+
+  defp cast_source_parameter(%{params: [], text: text}, _type), do: text
+  defp cast_source_parameter(compiled, type), do: compiled.text <> postgres_cast(type)
 
   defp normalize_source_value({kind, _} = value) when kind in [:literal, :context, :field],
     do: value

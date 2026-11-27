@@ -155,23 +155,25 @@ defmodule SelectoDBPostgreSQL.Verification.StreamProtocol do
 
     valid? =
       state.queued_chunks in 0..1 and
-        case state.phase do
-          :created ->
-            state.chunks_sent == 0 and state.chunks_settled == 0 and not state.in_flight?
-
-          :streaming ->
-            state.chunks_settled <= state.chunks_delivered and
-              state.chunks_delivered <= state.chunks_sent and unsettled_chunks in 0..1 and
-              state.in_flight? == (unsettled_chunks == 1) and
-              state.queued_chunks == state.chunks_sent - state.chunks_delivered
-
-          :terminal ->
-            state.chunks_settled == state.chunks_sent and state.queued_chunks == 0 and
-              not state.in_flight?
-        end
+        phase_in_flight_valid?(state, unsettled_chunks)
 
     if valid?, do: :ok, else: {:error, {:unbounded_stream_queue, state}}
   end
+
+  defp phase_in_flight_valid?(%{phase: :created} = state, _unsettled_chunks),
+    do: state.chunks_sent == 0 and state.chunks_settled == 0 and not state.in_flight?
+
+  defp phase_in_flight_valid?(%{phase: :streaming} = state, unsettled_chunks) do
+    state.chunks_settled <= state.chunks_delivered and
+      state.chunks_delivered <= state.chunks_sent and unsettled_chunks in 0..1 and
+      state.in_flight? == (unsettled_chunks == 1) and
+      state.queued_chunks == state.chunks_sent - state.chunks_delivered
+  end
+
+  defp phase_in_flight_valid?(%{phase: :terminal} = state, _unsettled_chunks),
+    do:
+      state.chunks_settled == state.chunks_sent and state.queued_chunks == 0 and
+        not state.in_flight?
 
   defp terminal_drains_queue(%{
          phase: :terminal,

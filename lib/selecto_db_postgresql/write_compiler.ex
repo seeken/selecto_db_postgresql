@@ -62,11 +62,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
       with {:ok, guards} <-
              compile_foreign_key_guards(command.metadata, assignments, length(params)) do
-        values_clause =
-          case guards.text do
-            nil -> "VALUES (#{Enum.join(values, ", ")})"
-            text -> "SELECT #{Enum.join(values, ", ")} WHERE #{text}"
-          end
+        values_clause = guarded_values_clause(values, guards.text)
 
         {:ok,
          %{
@@ -96,11 +92,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
              compile_foreign_key_guards(command.metadata, assignments, length(params)) do
         conflict_action = compile_conflict_action(update_assignments)
 
-        values_clause =
-          case guards.text do
-            nil -> "VALUES (#{Enum.join(values, ", ")})"
-            text -> "SELECT #{Enum.join(values, ", ")} WHERE #{text}"
-          end
+        values_clause = guarded_values_clause(values, guards.text)
 
         {:ok,
          %{
@@ -113,6 +105,11 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       {:error, _} = error -> error
     end
   end
+
+  defp guarded_values_clause(values, nil), do: "VALUES (#{Enum.join(values, ", ")})"
+
+  defp guarded_values_clause(values, guard),
+    do: "SELECT #{Enum.join(values, ", ")} WHERE #{guard}"
 
   defp compile_update(%Command{} = command, opts) do
     with true <-
@@ -681,14 +678,18 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
         {:ok, Map.fetch!(context, Atom.to_string(key))}
 
       true ->
-        case Enum.find(context, fn {context_key, _value} ->
-               is_atom(context_key) and Atom.to_string(context_key) == to_string(key)
-             end) do
-          {_, value} -> {:ok, value}
-          nil -> :error
-        end
+        fetch_atom_context_key(context, key)
     end
   end
 
   defp fetch_context(_context, _key), do: :error
+
+  defp fetch_atom_context_key(context, key) do
+    case Enum.find(context, fn {context_key, _value} ->
+           is_atom(context_key) and Atom.to_string(context_key) == to_string(key)
+         end) do
+      {_, value} -> {:ok, value}
+      nil -> :error
+    end
+  end
 end

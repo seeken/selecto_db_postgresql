@@ -240,10 +240,7 @@ defmodule SelectoDBPostgreSQL.FunctionVerification do
 
     with {:ok, expected} <- expected_table_columns(request.returns),
          {:ok, actual} <- actual_table_columns(actual_names, actual_types) do
-      if map_size(expected) == map_size(actual) and
-           Enum.all?(expected, fn {name, type} ->
-             Map.has_key?(actual, name) and return_type_matches?(type, Map.fetch!(actual, name))
-           end) do
+      if table_columns_match?(expected, actual) do
         :ok
       else
         failure(:return_mismatch, :table_return_shape_mismatch, %{
@@ -487,22 +484,35 @@ defmodule SelectoDBPostgreSQL.FunctionVerification do
   defp normalize_volatility(value) when value in [:volatile, "volatile", "v"], do: :volatile
   defp normalize_volatility(_value), do: :unknown
 
+  defp table_columns_match?(expected, actual) do
+    map_size(expected) == map_size(actual) and
+      Enum.all?(expected, fn {name, type} ->
+        Map.has_key?(actual, name) and return_type_matches?(type, Map.fetch!(actual, name))
+      end)
+  end
+
   defp expected_table_columns(returns) do
     case map_value(returns, :columns) do
       columns when is_map(columns) and map_size(columns) > 0 ->
         Enum.reduce_while(columns, {:ok, %{}}, fn {name, declaration}, {:ok, acc} ->
-          type = if is_map(declaration), do: map_value(declaration, :type), else: declaration
+          type = table_column_type(declaration)
 
-          case postgres_type(type) do
-            {:ok, _mapped} -> {:cont, {:ok, Map.put(acc, to_string(name), type)}}
-            :error -> {:halt, {:error, :unsupported_table_return_declaration}}
-          end
+          collect_table_column(postgres_type(type), name, type, acc)
         end)
 
       _columns ->
         {:error, :unsupported_table_return_declaration}
     end
   end
+
+  defp table_column_type(declaration) when is_map(declaration), do: map_value(declaration, :type)
+  defp table_column_type(declaration), do: declaration
+
+  defp collect_table_column({:ok, _mapped}, name, type, acc),
+    do: {:cont, {:ok, Map.put(acc, to_string(name), type)}}
+
+  defp collect_table_column(:error, _name, _type, _acc),
+    do: {:halt, {:error, :unsupported_table_return_declaration}}
 
   defp actual_table_columns(names, types)
        when is_list(names) and is_list(types) and length(names) == length(types) do

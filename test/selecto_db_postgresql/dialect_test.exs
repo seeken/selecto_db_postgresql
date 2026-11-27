@@ -8,8 +8,8 @@ defmodule SelectoDBPostgreSQL.DialectTest do
   alias Selecto.Dialect.Hierarchy.Adjacency
   alias Selecto.Dialect.Json.Operation, as: JsonOperation
   alias Selecto.Dialect.Predicate.Comparison
-  alias Selecto.Dialect.Text.Normalization, as: TextNormalization
   alias Selecto.Dialect.TableFunction.Join, as: TableFunctionJoin
+  alias Selecto.Dialect.Text.Normalization, as: TextNormalization
   alias Selecto.Dialect.View.{Definition, Index, Refresh}
   alias SelectoDBPostgreSQL.Dialect
 

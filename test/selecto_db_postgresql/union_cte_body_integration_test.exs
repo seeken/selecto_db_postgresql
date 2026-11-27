@@ -49,34 +49,38 @@ defmodule SelectoDBPostgreSQL.UnionCteBodyIntegrationTest do
 
   defp union_body(ctx, member_cte?) do
     fn ->
-      left = q(ctx) |> Selecto.filter({"id", 1}) |> Selecto.select(["id", "name"])
-
-      right =
-        if member_cte? do
-          own =
-            CTE.create_cte(
-              "pc",
-              fn -> q(ctx) |> Selecto.filter({"id", 2}) |> Selecto.select(["id", "name"]) end,
-              columns: ["pid", "pname"]
-            )
-
-          q(ctx)
-          |> Selecto.with_ctes([own])
-          |> Selecto.join(:pcj,
-            source: "pc",
-            source_kind: :cte,
-            type: :inner,
-            owner_key: :id,
-            related_key: :pid,
-            fields: %{"pname" => %{type: :string}}
-          )
-          |> Selecto.select(["id", "pcj.pname"])
-        else
-          q(ctx) |> Selecto.filter({"id", 2}) |> Selecto.select(["id", "name"])
-        end
-
-      Selecto.union(left, right, all: true)
+      build_union(ctx, member_cte?)
     end
+  end
+
+  defp build_union(ctx, member_cte?) do
+    left = q(ctx) |> Selecto.filter({"id", 1}) |> Selecto.select(["id", "name"])
+
+    right =
+      if member_cte? do
+        own =
+          CTE.create_cte(
+            "pc",
+            fn -> q(ctx) |> Selecto.filter({"id", 2}) |> Selecto.select(["id", "name"]) end,
+            columns: ["pid", "pname"]
+          )
+
+        q(ctx)
+        |> Selecto.with_ctes([own])
+        |> Selecto.join(:pcj,
+          source: "pc",
+          source_kind: :cte,
+          type: :inner,
+          owner_key: :id,
+          related_key: :pid,
+          fields: %{"pname" => %{type: :string}}
+        )
+        |> Selecto.select(["id", "pcj.pname"])
+      else
+        q(ctx) |> Selecto.filter({"id", 2}) |> Selecto.select(["id", "name"])
+      end
+
+    Selecto.union(left, right, all: true)
   end
 
   defp union_cte(ctx, member_cte?) do

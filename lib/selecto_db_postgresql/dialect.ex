@@ -60,18 +60,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
       clock =
         if storage == :naive_utc, do: expression, else: ["(", expression, " AT TIME ZONE 'UTC')"]
 
-      left =
-        if type == :epoch_datetime do
-          ["CAST(", expression, " AS NUMERIC)"]
-        else
-          [
-            "((CAST(TO_CHAR(",
-            clock,
-            ", 'J') AS NUMERIC) - 2440588) * 86400 + CAST(TO_CHAR(",
-            clock,
-            ", 'SSSS.US') AS NUMERIC))"
-          ]
-        end
+      left = instant_numeric_expression(type, expression, clock)
 
       # The AST carries canonical decimal text. Postgrex must infer TEXT for
       # that parameter before PostgreSQL converts it to exact NUMERIC; an
@@ -84,6 +73,19 @@ defmodule SelectoDBPostgreSQL.Dialect do
   end
 
   def render_instant_comparison(_, _), do: invalid_instant_comparison()
+
+  defp instant_numeric_expression(:epoch_datetime, expression, _clock),
+    do: ["CAST(", expression, " AS NUMERIC)"]
+
+  defp instant_numeric_expression(_type, _expression, clock) do
+    [
+      "((CAST(TO_CHAR(",
+      clock,
+      ", 'J') AS NUMERIC) - 2440588) * 86400 + CAST(TO_CHAR(",
+      clock,
+      ", 'SSSS.US') AS NUMERIC))"
+    ]
+  end
 
   defp invalid_instant_comparison do
     {:error,
@@ -461,35 +463,39 @@ defmodule SelectoDBPostgreSQL.Dialect do
       timezone when is_binary(timezone) and timezone != "" ->
         timezone = escape_literal(timezone)
 
-        case Map.get(operation.options, :epoch_storage) do
-          storage when storage in [:unix_seconds, :unix_milliseconds] ->
-            [expression, " AT TIME ZONE '", timezone, "'"]
-
-          # A TIMESTAMPTZ value is an instant: its wall clock in the zone,
-          # whatever the session's TimeZone.
-          _ when :erlang.map_get(:source_type, operation.options) in [:utc_datetime, :timestamptz] ->
-            ["(", expression, " AT TIME ZONE '", timezone, "')"]
-
-          _ ->
-            storage_timezone =
-              operation.options
-              |> Map.get(:storage_timezone, "Etc/UTC")
-              |> to_string()
-              |> escape_literal()
-
-            [
-              "(",
-              expression,
-              " AT TIME ZONE '",
-              storage_timezone,
-              "') AT TIME ZONE '",
-              timezone,
-              "'"
-            ]
-        end
+        datetime_in_timezone(operation, expression, timezone)
 
       _ ->
         expression
+    end
+  end
+
+  defp datetime_in_timezone(operation, expression, timezone) do
+    case Map.get(operation.options, :epoch_storage) do
+      storage when storage in [:unix_seconds, :unix_milliseconds] ->
+        [expression, " AT TIME ZONE '", timezone, "'"]
+
+      # A TIMESTAMPTZ value is an instant: its wall clock in the zone,
+      # whatever the session's TimeZone.
+      _ when :erlang.map_get(:source_type, operation.options) in [:utc_datetime, :timestamptz] ->
+        ["(", expression, " AT TIME ZONE '", timezone, "')"]
+
+      _ ->
+        storage_timezone =
+          operation.options
+          |> Map.get(:storage_timezone, "Etc/UTC")
+          |> to_string()
+          |> escape_literal()
+
+        [
+          "(",
+          expression,
+          " AT TIME ZONE '",
+          storage_timezone,
+          "') AT TIME ZONE '",
+          timezone,
+          "'"
+        ]
     end
   end
 
@@ -1136,31 +1142,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
     alias_sql = portable_alias(join.alias)
 
     source =
-      case {join.ordinality_alias, unnest_value_source?(join)} do
-        {nil, true} ->
-          [join.source_sql, " AS ", alias_sql, "(", portable_alias("value"), ")"]
-
-        {nil, false} ->
-          [join.source_sql, " AS ", alias_sql]
-
-        {ordinality_alias, true} ->
-          [
-            join.source_sql,
-            " WITH ORDINALITY AS ",
-            alias_sql,
-            "(",
-            portable_alias("value"),
-            ", ",
-            portable_alias(ordinality_alias),
-            ")"
-          ]
-
-        {_ordinality_alias, false} ->
-          # The public unnest path declares its one value column. Other
-          # functions can return any number of named columns, so a partial
-          # column list cannot safely rename their ordinality column.
-          nil
-      end
+      table_function_source(join, alias_sql)
 
     case {source, join.join_type} do
       {nil, _} ->
@@ -1192,6 +1174,34 @@ defmodule SelectoDBPostgreSQL.Dialect do
   # Match the adapter's structured collection renderer, rather than every
   # table function (jsonb_each has key/value; arbitrary UDFs have their own
   # signatures). Generic or multi-array UNNEST calls retain native names too.
+  defp table_function_source(join, alias_sql) do
+    case {join.ordinality_alias, unnest_value_source?(join)} do
+      {nil, true} ->
+        [join.source_sql, " AS ", alias_sql, "(", portable_alias("value"), ")"]
+
+      {nil, false} ->
+        [join.source_sql, " AS ", alias_sql]
+
+      {ordinality_alias, true} ->
+        [
+          join.source_sql,
+          " WITH ORDINALITY AS ",
+          alias_sql,
+          "(",
+          portable_alias("value"),
+          ", ",
+          portable_alias(ordinality_alias),
+          ")"
+        ]
+
+      {_ordinality_alias, false} ->
+        # The public unnest path declares its one value column. Other
+        # functions can return any number of named columns, so a partial
+        # column list cannot safely rename their ordinality column.
+        nil
+    end
+  end
+
   defp unnest_value_source?(%TableFunctionJoin{
          source_kind: :table_function,
          source_sql: ["UNNEST(", _column, ")", ""]

@@ -71,10 +71,10 @@ defmodule SelectoDBPostgreSQL.Verification.RelationalSemantics do
                                          {counterexamples, loaded_dataset} ->
               dataset = {verification_case.left_mask, verification_case.right_mask}
 
-              case check_case(connection, verification_case, index, dataset != loaded_dataset) do
-                [] -> {counterexamples, dataset}
-                failures -> {counterexamples ++ failures, dataset}
-              end
+              failures =
+                check_case(connection, verification_case, index, dataset != loaded_dataset)
+
+              {counterexamples ++ failures, dataset}
             end)
 
           counterexamples

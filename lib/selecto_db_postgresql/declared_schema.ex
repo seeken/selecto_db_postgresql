@@ -45,14 +45,17 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
       requests
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
       |> Enum.reduce_while({:ok, %{}}, fn {table, schemas}, {:ok, acc} ->
-        case Enum.uniq(schemas) do
-          [nil] -> {:cont, {:ok, acc}}
-          [schema] -> {:cont, {:ok, Map.put(acc, table, schema)}}
-          _two -> {:halt, two_schemas([table])}
-        end
+        collect_declared_schema(table, Enum.uniq(schemas), acc)
       end)
     end
   end
+
+  defp collect_declared_schema(_table, [nil], acc), do: {:cont, {:ok, acc}}
+
+  defp collect_declared_schema(table, [schema], acc),
+    do: {:cont, {:ok, Map.put(acc, table, schema)}}
+
+  defp collect_declared_schema(table, _two, _acc), do: {:halt, two_schemas([table])}
 
   defp requests(selecto) do
     selecto
@@ -143,9 +146,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
 
         with :ok <- no_collision(nested, map) do
           {bodies, _seen} =
-            Enum.map_reduce(ctes, [], fn {name, head, body}, seen ->
-              {head <> rewrite(body, map, seen ++ cte_names(body)) <> ")", seen ++ [name]}
-            end)
+            qualify_cte_bodies(ctes, map)
 
           {:ok,
            IO.iodata_to_binary([
@@ -162,6 +163,12 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
           {:ok, rewrite(sql, map, ctes)}
         end
     end
+  end
+
+  defp qualify_cte_bodies(ctes, map) do
+    Enum.map_reduce(ctes, [], fn {name, head, body}, seen ->
+      {head <> rewrite(body, map, seen ++ cte_names(body)) <> ")", seen ++ [name]}
+    end)
   end
 
   defp rewrite(sql, map, ctes) do
@@ -212,24 +219,24 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
       [head | recursive] ->
         rest = binary_part(sql, byte_size(head), byte_size(sql) - byte_size(head))
 
-        case parse_ctes(rest, []) do
-          {:ok, ctes, main} ->
-            # SEARCH or CYCLE after a body: the general path reads the list.
-            if Regex.match?(
-                 ~r/\A\s*(?:\(|select\b|insert\b|update\b|delete\b|merge\b|values\b|table\b|with\b)/i,
-                 main
-               ),
-               do: {:ok, recursive not in [[], [""]], ctes, main},
-               else: :none
-
-          :error ->
-            :none
-        end
+        leading_ctes(parse_ctes(rest, []), recursive)
 
       nil ->
         :none
     end
   end
+
+  defp leading_ctes({:ok, ctes, main}, recursive) do
+    # SEARCH or CYCLE after a body: the general path reads the list.
+    if Regex.match?(
+         ~r/\A\s*(?:\(|select\b|insert\b|update\b|delete\b|merge\b|values\b|table\b|with\b)/i,
+         main
+       ),
+       do: {:ok, recursive not in [[], [""]], ctes, main},
+       else: :none
+  end
+
+  defp leading_ctes(:error, _recursive), do: :none
 
   defp bodies_prefix(sql), do: @with_head |> Regex.run(sql) |> hd()
 
@@ -333,10 +340,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
 
       with {:ok, rest} <- skip_search(rest),
            {:ok, rest} <- skip_cycle(rest) do
-        case rest do
-          [{:punct, ","} | more] -> cte_list(more, names)
-          _other -> if statement_start?(rest), do: {:ok, names}, else: :error
-        end
+        cte_list_tail(rest, names)
       end
     else
       _other -> :error
@@ -344,6 +348,9 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
   end
 
   defp cte_list(_tokens, _names), do: :error
+
+  defp cte_list_tail([{:punct, ","} | more], names), do: cte_list(more, names)
+  defp cte_list_tail(rest, names), do: if(statement_start?(rest), do: {:ok, names}, else: :error)
 
   # WITH ORDINALITY, WITH TIME ZONE and the like are no WITH clause.
   defp with_option?([{:id, word} | _]) do

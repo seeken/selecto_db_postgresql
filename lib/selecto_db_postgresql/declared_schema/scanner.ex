@@ -34,37 +34,37 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema.Scanner do
   # costs more than the rest of the read.
   defp tokens(sql, i, acc) do
     rest = binary_part(sql, i, byte_size(sql) - i)
-
-    case rest do
-      <<c, _::binary>> when c in [?\s, ?\t, ?\n, ?\r, ?\f, ?\v] ->
-        tokens(sql, i + 1, acc)
-
-      <<"--", _::binary>> ->
-        tokens(sql, i + span_to(rest, "\n", 1), acc)
-
-      <<"/*", _::binary>> ->
-        tokens(sql, i + span_to(rest, "*/", 2), acc)
-
-      <<c, _::binary>> when c in [?(, ?), ?,, ?., ?;] ->
-        tokens(sql, i + 1, [{:punct, <<c>>, i} | acc])
-
-      <<c, q, tail::binary>> when c in [?E, ?e] and q == ?' ->
-        quoted(sql, i, tail, 2, ?', :other, acc, rest)
-
-      <<?', tail::binary>> ->
-        quoted(sql, i, tail, 1, ?', :other, acc, rest)
-
-      <<?", tail::binary>> ->
-        quoted(sql, i, tail, 1, ?", :qident, acc, rest)
-
-      <<c, _::binary>> when c in ?A..?Z or c in ?a..?z or c == ?_ or c >= 0x80 ->
-        size = word_size(rest, 0)
-        tokens(sql, i + size, [{:word, binary_part(rest, 0, size), i} | acc])
-
-      _other ->
-        other(sql, i, rest, acc)
-    end
+    scan_token(rest, sql, i, acc)
   end
+
+  defp scan_token(<<c, _::binary>>, sql, i, acc) when c in [?\s, ?\t, ?\n, ?\r, ?\f, ?\v],
+    do: tokens(sql, i + 1, acc)
+
+  defp scan_token(<<"--", _::binary>> = rest, sql, i, acc),
+    do: tokens(sql, i + span_to(rest, "\n", 1), acc)
+
+  defp scan_token(<<"/*", _::binary>> = rest, sql, i, acc),
+    do: tokens(sql, i + span_to(rest, "*/", 2), acc)
+
+  defp scan_token(<<c, _::binary>>, sql, i, acc) when c in [?(, ?), ?,, ?., ?;],
+    do: tokens(sql, i + 1, [{:punct, <<c>>, i} | acc])
+
+  defp scan_token(<<c, q, tail::binary>> = rest, sql, i, acc) when c in [?E, ?e] and q == ?',
+    do: quoted(sql, i, tail, 2, ?', :other, acc, rest)
+
+  defp scan_token(<<?', tail::binary>> = rest, sql, i, acc),
+    do: quoted(sql, i, tail, 1, ?', :other, acc, rest)
+
+  defp scan_token(<<?", tail::binary>> = rest, sql, i, acc),
+    do: quoted(sql, i, tail, 1, ?", :qident, acc, rest)
+
+  defp scan_token(<<c, _::binary>> = rest, sql, i, acc)
+       when c in ?A..?Z or c in ?a..?z or c == ?_ or c >= 0x80 do
+    size = word_size(rest, 0)
+    tokens(sql, i + size, [{:word, binary_part(rest, 0, size), i} | acc])
+  end
+
+  defp scan_token(rest, sql, i, acc), do: other(sql, i, rest, acc)
 
   defp word_size(<<c, tail::binary>>, size)
        when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_ or c == ?$ or c >= 0x80,
@@ -146,6 +146,16 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema.Scanner do
     prev = top.prev
     top = %{top | prev: word}
 
+    walk_word(tokens, rest, word, prev, top, below, acc)
+  end
+
+  # Anything else where an item was expected ($1, a literal) is no relation.
+  defp walk([_token | rest], [%{expect: expect} = top | below], acc) when expect != false,
+    do: walk(rest, [%{top | expect: false} | below], acc)
+
+  defp walk([_token | rest], stack, acc), do: walk(rest, stack, acc)
+
+  defp walk_word(tokens, rest, word, prev, top, below, acc) do
     cond do
       top.expect != false and word in ["lateral", "only"] ->
         walk(rest, [top | below], acc)
@@ -162,44 +172,49 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema.Scanner do
         {ref, rest} = chain(tokens)
         walk(rest, [%{top | expect: false, prev: nil} | below], [ref | acc])
 
-      word == "update" ->
-        # UPDATE target, but not FOR UPDATE, DO UPDATE, THEN UPDATE.
-        expect = if prev in ~w(for do then key no share), do: false, else: :target
-        walk(rest, [%{top | statement?: true, items?: false, expect: expect} | below], acc)
-
-      word in @statement ->
-        walk(rest, [%{top | statement?: true, items?: false, expect: false} | below], acc)
-
-      top.statement? and word == "from" and prev != "distinct" ->
-        walk(rest, [%{top | items?: true, expect: true} | below], acc)
-
-      top.statement? and word == "join" ->
-        walk(rest, [%{top | items?: true, expect: true} | below], acc)
-
-      top.statement? and word == "into" ->
-        walk(rest, [%{top | items?: false, expect: :target} | below], acc)
-
-      top.statement? and word == "using" ->
-        if match?([{:punct, "(", _} | _], rest),
-          do: walk(rest, [top | below], acc),
-          else: walk(rest, [%{top | items?: true, expect: true} | below], acc)
-
-      top.statement? and word == "on" ->
-        walk(rest, [%{top | expect: false} | below], acc)
-
-      top.statement? and word in @ends ->
-        walk(rest, [%{top | items?: false, expect: false} | below], acc)
-
       true ->
-        walk(rest, [top | below], acc)
+        walk_statement_word(rest, word, prev, top, below, acc)
     end
   end
 
-  # Anything else where an item was expected ($1, a literal) is no relation.
-  defp walk([_token | rest], [%{expect: expect} = top | below], acc) when expect != false,
+  defp walk_statement_word(rest, "update", prev, top, below, acc) do
+    # UPDATE target, but not FOR UPDATE, DO UPDATE, THEN UPDATE.
+    expect = if prev in ~w(for do then key no share), do: false, else: :target
+    walk(rest, [%{top | statement?: true, items?: false, expect: expect} | below], acc)
+  end
+
+  defp walk_statement_word(rest, word, _prev, top, below, acc) when word in @statement,
+    do: walk(rest, [%{top | statement?: true, items?: false, expect: false} | below], acc)
+
+  defp walk_statement_word(rest, word, prev, %{statement?: true} = top, below, acc),
+    do: walk_relation_word(rest, word, prev, top, below, acc)
+
+  defp walk_statement_word(rest, _word, _prev, top, below, acc),
+    do: walk(rest, [top | below], acc)
+
+  defp walk_relation_word(rest, "from", prev, top, below, acc) when prev != "distinct",
+    do: walk(rest, [%{top | items?: true, expect: true} | below], acc)
+
+  defp walk_relation_word(rest, "join", _prev, top, below, acc),
+    do: walk(rest, [%{top | items?: true, expect: true} | below], acc)
+
+  defp walk_relation_word(rest, "into", _prev, top, below, acc),
+    do: walk(rest, [%{top | items?: false, expect: :target} | below], acc)
+
+  defp walk_relation_word(rest, "using", _prev, top, below, acc) do
+    if match?([{:punct, "(", _} | _], rest),
+      do: walk(rest, [top | below], acc),
+      else: walk(rest, [%{top | items?: true, expect: true} | below], acc)
+  end
+
+  defp walk_relation_word(rest, "on", _prev, top, below, acc),
     do: walk(rest, [%{top | expect: false} | below], acc)
 
-  defp walk([_token | rest], stack, acc), do: walk(rest, stack, acc)
+  defp walk_relation_word(rest, word, _prev, top, below, acc) when word in @ends,
+    do: walk(rest, [%{top | items?: false, expect: false} | below], acc)
+
+  defp walk_relation_word(rest, _word, _prev, top, below, acc),
+    do: walk(rest, [top | below], acc)
 
   defp chain([{_kind, _text, start} | _] = tokens) do
     {parts, rest} = take_chain(tokens, [])
