@@ -7,7 +7,7 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
 
   @moduletag :postgres
 
-  defmodule HostFailure do
+  defmodule HostFailureError do
     defexception [:message, :marker]
   end
 
@@ -118,9 +118,9 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
   end
 
   test "host callback exceptions retain their identity after real driver rollback", ctx do
-    failure = %HostFailure{message: "host callback failure", marker: make_ref()}
+    failure = %HostFailureError{message: "host callback failure", marker: make_ref()}
 
-    assert assert_raise(HostFailure, fn ->
+    assert assert_raise(HostFailureError, fn ->
              Selecto.transaction(ctx.engine, fn tx ->
                insert(tx, ctx.table, 3)
                raise failure
