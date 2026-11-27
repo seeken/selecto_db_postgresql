@@ -2,6 +2,7 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
   use ExUnit.Case, async: false
 
   alias Selecto.Error
+  alias Selecto.Output.Formats
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
 
@@ -623,7 +624,7 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
 
   defp json_export({rows, _columns, _aliases} = result) do
     assert length(rows) == 20_000
-    assert {:ok, json} = Selecto.Output.Formats.transform(result, :json)
+    assert {:ok, json} = Formats.transform(result, :json)
     assert byte_size(json) > 2_000_000
   end
 
