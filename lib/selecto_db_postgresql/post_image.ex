@@ -14,10 +14,17 @@ defmodule SelectoDBPostgreSQL.PostImage do
 
   def prepare(command), do: {:plain, command}
 
-  def returning(statement, command, compile_predicate) do
+  def returning(statement, command, compile_predicate, opts \\ []) do
+    predicate = command.metadata.post_image.predicate
+
+    predicate =
+      if get_in(opts, [:context, :selecto_bind_post_image_text]) == true,
+        do: predicate,
+        else: untyped_text(predicate)
+
     with {:ok, scope} <-
            compile_predicate.(
-             untyped_text(command.metadata.post_image.predicate),
+             predicate,
              length(statement.params)
            ) do
       prefix = if command.returning == :none, do: " RETURNING ", else: ", "

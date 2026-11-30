@@ -2156,7 +2156,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
                PostImage.returning(
                  statement,
                  command,
-                 &WriteCompiler.compile_predicate(&1, opts, &2)
+                 &WriteCompiler.compile_predicate(&1, opts, &2),
+                 opts
                ),
              {:ok, result} <- execute_statement(connection, checked.text, checked.params, opts) do
           PostImage.verify(result)

@@ -80,6 +80,45 @@ defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
   defp violation?(result),
     do: match?({:error, %Error{details: %{code: :query_rule_violation}}}, result)
 
+  test "opted-in post-image text parameters preserve scope and rollback after a scope change", %{
+    connection: c
+  } do
+    opts = [context: %{selecto_bind_post_image_text: true}]
+
+    for text <- ["S1", "quotes ' and \\ punctuation (SELECT 1)"] do
+      assert {:ok, _} = Adapter.execute(c, "UPDATE tw SET site = $1 WHERE id = 1", [text], [])
+      command = %{update([{"name", "bound"}], site(text)) | returning: ["name"]}
+
+      assert {:ok, %{affected_rows: 1, rows: [%{"name" => "bound"}]}} =
+               Adapter.execute_write_unsafe(c, command, opts)
+
+      assert violation?(
+               Adapter.execute_write_unsafe(c, update([{"site", "elsewhere"}], site(text)), opts)
+             )
+
+      assert {:ok, %{rows: [[^text, "bound"]]}} =
+               Adapter.execute(c, "SELECT site, name FROM tw WHERE id = 1", [], [])
+    end
+  end
+
+  test "opted-in post-image text uses the existing UUID parameter codec", %{connection: c} do
+    uuid = "a1111111-2222-3333-4444-555555555555"
+    exec!(c, "ALTER TABLE tw ADD COLUMN tenant_key uuid")
+    assert {:ok, _} = Adapter.execute(c, "UPDATE tw SET tenant_key = $1::text::uuid", [uuid], [])
+    scope = {:eq, {:field, "tenant_key"}, {:literal, uuid}}
+
+    command = %{
+      update([{"name", "uuid-bound"}], scope)
+      | returning: ["name"],
+        metadata: %{post_image: %{predicate: scope, key: ["id"]}, tenant_fields: ["tenant_key"]}
+    }
+
+    assert {:ok, %{affected_rows: 1, rows: [%{"name" => "uuid-bound"}]}} =
+             Adapter.execute_write_unsafe(c, command,
+               context: %{selecto_bind_post_image_text: true}
+             )
+  end
+
   test "composite post-image keys bind integer and text columns, including no returned rows", %{
     connection: c
   } do

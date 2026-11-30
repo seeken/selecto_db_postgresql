@@ -234,6 +234,12 @@ are the schema owner's responsibility. Governed writes do not inspect catalogs
 or re-read rows solely to defend against those objects. Host transaction,
 non-relaxing deadline and exact-value contracts remain in force.
 
+Language bindings that require all text data to stay in parameters can set
+`context: %{selecto_bind_post_image_text: true}` in their trusted write options.
+The post-image predicate then uses the same field-aware parameter compiler as
+the write predicate, including UUID and temporal encoding. The default host
+route retains its existing untyped SQL-literal comparison semantics.
+
 ## Reads
 
 A Selecto read runs on one checked-out connection, and the server's
