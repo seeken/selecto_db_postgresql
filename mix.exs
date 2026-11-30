@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
-  @selecto_ref "b4b6e960e36e8dd0e5274e25172153fced102a22"
+  @selecto_ref "535c2d16f8bfc447e12cb33f5aae7e95891d2722"
   @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 
@@ -47,29 +47,10 @@ defmodule SelectoDBPostgreSQL.MixProject do
   end
 
   defp selecto_dep do
-    cond do
-      System.get_env("SELECTO_HEX_PACKAGE_BUILD") == "1" ->
-        {:selecto, ">= 0.6.0 and < 0.7.0"}
-
-      use_local_ecosystem?() ->
-        {:selecto, path: local_selecto_path()}
-
-      true ->
-        {:selecto, github: "seeken/selecto", ref: @selecto_ref}
-    end
-  end
-
-  defp local_selecto_path do
-    "SELECTO_ECOSYSTEM_SELECTO_PATH"
-    |> System.get_env("../selecto")
-    |> Path.expand(__DIR__)
-  end
-
-  defp use_local_ecosystem? do
-    case System.get_env("SELECTO_ECOSYSTEM_USE_LOCAL") do
-      value when value in ["1", "true", "TRUE", "yes", "YES", "on", "ON"] -> true
-      value when value in ["0", "false", "FALSE", "no", "NO", "off", "OFF"] -> false
-      _ -> File.dir?(Path.expand("../selecto", __DIR__))
+    if System.get_env("SELECTO_HEX_PACKAGE_BUILD") == "1" do
+      {:selecto, ">= 0.6.0 and < 0.7.0"}
+    else
+      ecosystem_dep(:selecto, "selecto", ref: @selecto_ref)
     end
   end
 
@@ -116,5 +97,50 @@ defmodule SelectoDBPostgreSQL.MixProject do
         "docs/migration-0.6.md"
       ]
     ]
+  end
+
+  # --- Selecto ecosystem dependency resolution -------------------------------
+  # Resolves a sibling Selecto package from a local checkout when one is
+  # available and from its pinned GitHub commit otherwise.
+  #
+  #   SELECTO_LIVE_<SIBLING>       path to a checkout, overriding discovery
+  #   SELECTO_ECOSYSTEM_USE_LOCAL  1/true forces siblings, 0/false forces git
+  #   SELECTO_ECOSYSTEM_GIT_URL    "ssh" fetches over SSH instead of HTTPS
+  #
+  # A mix.exs cannot depend on a package to compute its own deps, so this block
+  # is duplicated verbatim across the Selecto repos. Keep the copies identical.
+  defp ecosystem_dep(name, sibling_name, opts) do
+    {ref, dep_opts} = Keyword.pop!(opts, :ref)
+
+    case ecosystem_sibling_path(sibling_name) do
+      nil -> {name, Keyword.merge(ecosystem_git_source(sibling_name, ref), dep_opts)}
+      path -> {name, Keyword.put(dep_opts, :path, path)}
+    end
+  end
+
+  defp ecosystem_git_source(sibling_name, ref) do
+    case System.get_env("SELECTO_ECOSYSTEM_GIT_URL") do
+      value when value in ["ssh", "SSH"] ->
+        [git: "git@github.com:seeken/#{sibling_name}.git", ref: ref]
+
+      _value ->
+        [github: "seeken/#{sibling_name}", ref: ref]
+    end
+  end
+
+  defp ecosystem_sibling_path(sibling_name) do
+    case System.get_env("SELECTO_LIVE_" <> String.upcase(sibling_name)) do
+      path when is_binary(path) and path != "" ->
+        Path.expand(path, __DIR__)
+
+      _value ->
+        sibling = Path.expand("../#{sibling_name}", __DIR__)
+
+        case System.get_env("SELECTO_ECOSYSTEM_USE_LOCAL") do
+          value when value in ["0", "false", "FALSE", "no", "NO", "off", "OFF"] -> nil
+          value when value in ["1", "true", "TRUE", "yes", "YES", "on", "ON"] -> sibling
+          _value -> if File.dir?(sibling), do: sibling
+        end
+    end
   end
 end
