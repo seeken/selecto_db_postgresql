@@ -12,7 +12,7 @@ raw=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selecto-postgresql-ci.XXXXXX")
 auxiliary=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selecto-postgresql-proof.XXXXXX")
 phase=command
 cd "$repo_dir"
-export SELECTO_ECOSYSTEM_USE_LOCAL=1 SELECTO_ECOSYSTEM_SELECTO_PATH=selecto
+export SELECTO_ECOSYSTEM_USE_LOCAL=1 SELECTO_LIVE_SELECTO=selecto
 unset SELECTO_POSTGRES_TEST_URL
 case "$stage" in docs|dialyzer|package) export MIX_ENV=dev ;; *) export MIX_ENV=test ;; esac
 rm -f "$output/$stage.json"
