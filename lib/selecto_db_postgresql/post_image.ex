@@ -18,9 +18,10 @@ defmodule SelectoDBPostgreSQL.PostImage do
     predicate = command.metadata.post_image.predicate
 
     predicate =
-      if get_in(opts, [:context, :selecto_bind_post_image_text]) == true,
-        do: predicate,
-        else: untyped_text(predicate)
+      case Keyword.get(opts, :context) do
+        %{selecto_bind_post_image_text: true} -> predicate
+        _ -> untyped_text(predicate)
+      end
 
     with {:ok, scope} <-
            compile_predicate.(

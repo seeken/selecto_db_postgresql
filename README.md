@@ -239,6 +239,7 @@ Language bindings that require all text data to stay in parameters can set
 The post-image predicate then uses the same field-aware parameter compiler as
 the write predicate, including UUID and temporal encoding. The default host
 route retains its existing untyped SQL-literal comparison semantics.
+With this flag, text sent to a non-text column is refused rather than coerced.
 
 ## Reads
 
