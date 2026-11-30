@@ -53,6 +53,17 @@ defmodule SelectoDBPostgreSQL.TableFunctionColumnsIntegrationTest do
     %{conn: conn, domain: domain, base: Selecto.configure!(domain, conn, adapter: Adapter)}
   end
 
+  test "mixed-case lateral aliases can be read through typed core references", %{base: base} do
+    child = Selecto.select(base, Selecto.Expr.count())
+
+    query =
+      base
+      |> Selecto.lateral_join(:left, fn _ -> child end, "Stats")
+      |> Selecto.select(["id", Selecto.Expr.lateral_field("Stats", "count")])
+
+    assert {:ok, {[[1, 1]], _, _}} = Selecto.execute(query)
+  end
+
   for {function, argument, expected} <- [
         {:jsonb_each, ~s|{"left":7}|, [["left", 7]]},
         {:json_each, ~s|{"left":7}|, [["left", 7]]},

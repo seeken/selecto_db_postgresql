@@ -1226,7 +1226,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
   defp portable_alias(identifier) do
     identifier = to_string(identifier)
 
-    if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, identifier),
+    if Regex.match?(~r/\A[a-z_][a-z0-9_]*\z/, identifier),
       do: identifier,
       else: SelectoDBPostgreSQL.Adapter.quote_identifier(identifier)
   end

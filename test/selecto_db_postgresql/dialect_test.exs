@@ -41,6 +41,18 @@ defmodule SelectoDBPostgreSQL.DialectTest do
     assert sql(rendered) == "LEFT JOIN LATERAL (SELECT count(*) AS total) AS counts ON true"
   end
 
+  test "lateral aliases retain uppercase letters through identifier quoting" do
+    join = %TableFunctionJoin{
+      join_type: :left,
+      source_sql: "(SELECT count(*) AS total)",
+      alias: "Stats",
+      source_kind: :subquery
+    }
+
+    assert {:ok, rendered} = Dialect.render_table_function_join(join, %{})
+    assert sql(rendered) == ~s|LEFT JOIN LATERAL (SELECT count(*) AS total) AS "Stats" ON true|
+  end
+
   test "table functions with ordinality declare both value and position" do
     join = %TableFunctionJoin{
       join_type: :cross,
