@@ -10,6 +10,14 @@ defmodule SelectoUpdato.GovernedWrite do
 
   # Matching the result keeps issue/1 out of tail position, so this module's
   # frame is on the stack when Authorization checks its caller.
+  # The core now bundles the public governed executor. Keep this historical
+  # authorization fixture compatible with native public execution tests.
+  def execute(selecto, write, opts) do
+    with {:ok, authorization} <- Authorization.issue(write) do
+      Selecto.Write.execute(selecto, write, Keyword.put(opts, :authorization, authorization))
+    end
+  end
+
   def authorize!(write) do
     {:ok, authorization} = Authorization.issue(write)
     authorization

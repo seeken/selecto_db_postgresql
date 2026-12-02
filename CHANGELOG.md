@@ -4,6 +4,10 @@ CHANGES
 V 0.6.0 (unreleased alpha migration)
 ----------------------------------
 
+- Add database row-policy context with bound role/settings, first-use role
+  admission, tenant binding, owned-transaction setup and caller-state verification.
+  Streams pin their context connection; successful read streams roll back.
+  See `docs/db_context.md` and the shared DX certification profiles.
 - Ecto integration remains optional: its module functions are resolved at the
   runtime integration boundary, so hosts without Ecto have no optional-module warnings.
 - Integrate the core 0.6 safe/bang configuration API and unified public

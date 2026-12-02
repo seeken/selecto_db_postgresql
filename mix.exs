@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
-  @selecto_ref "0be7246a3a9b021887f7da3fce2033083bd29ad4"
+  @selecto_ref "a60666271e79cb675e5b5d818086e92da6252d94"
   @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 
@@ -76,7 +76,7 @@ defmodule SelectoDBPostgreSQL.MixProject do
   defp package do
     [
       files:
-        ~w(lib mix.exs README.md CHANGELOG.md LICENSE docs/formal_verification.md docs/migration-0.6.md .formatter.exs),
+        ~w(lib mix.exs README.md CHANGELOG.md LICENSE docs/formal_verification.md docs/db_context.md docs/migration-0.6.md .formatter.exs),
       licenses: ["MIT"],
       links: %{
         "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md",
@@ -94,6 +94,7 @@ defmodule SelectoDBPostgreSQL.MixProject do
         "CHANGELOG.md",
         "LICENSE",
         "docs/formal_verification.md",
+        "docs/db_context.md",
         "docs/migration-0.6.md"
       ]
     ]

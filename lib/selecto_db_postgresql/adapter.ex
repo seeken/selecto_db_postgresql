@@ -297,6 +297,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp safe_sqlstate(_sqlstate), do: nil
 
   @impl true
+  def connect(%Selecto.Runtime.Context{adapter: __MODULE__} = context), do: {:ok, context}
+
   def connect({:pool, _} = pool_ref), do: {:ok, pool_ref}
 
   def connect(connection) when is_pid(connection) do
@@ -330,8 +332,21 @@ defmodule SelectoDBPostgreSQL.Adapter do
         {:error, {:invalid_configuration, :read_deadline}}
 
       true ->
-        connect_with_jsonb_options(opts)
+        context_keys = Selecto.DBContext.keys()
+
+        if Enum.any?(context_keys, &Keyword.has_key?(opts, &1)) do
+          config = Selecto.DBContext.declaration!(Keyword.take(opts, context_keys))
+
+          with {:ok, connection} <- connect_with_jsonb_options(Keyword.drop(opts, context_keys)) do
+            {:ok,
+             Selecto.Runtime.Context.new(__MODULE__, connection, %{db_context_config: config})}
+          end
+        else
+          connect_with_jsonb_options(opts)
+        end
     end
+  rescue
+    error in Selecto.Error -> {:error, error}
   end
 
   def connect(_other),
@@ -361,6 +376,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @impl true
+  def disconnect(%Selecto.Runtime.Context{connection: connection}), do: disconnect(connection)
+
   def disconnect(connection) when is_pid(connection) do
     if Process.alive?(connection), do: GenServer.stop(connection)
     :ok
@@ -397,6 +414,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   Without an integer `:timeout` the statement runs exactly as before.
   """
   @impl true
+  def execute(%Selecto.Runtime.Context{connection: connection} = runtime, query, params, opts) do
+    with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts) do
+      execute(connection, query, params, Keyword.put(opts, :selecto_read, true))
+    end
+  end
+
   def execute(_connection, query, _params, _opts) when not (is_binary(query) or is_list(query)) do
     {:error,
      %Selecto.Error{
@@ -625,6 +648,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp connection_plan(plan, %DBConnection{} = connection) do
     Map.merge(plan, %{
+      connection: connection,
       status: fn -> DBConnection.status(connection) end,
       close: fn -> close_connection(connection) end,
       parameters: fn -> Postgrex.parameters(connection) end
@@ -684,7 +708,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp run_guarded_read(execute, guard, false, query, params, plan) do
     with {:ok, ms} <- remaining(plan),
          :ok <- session_encoding(guard, plan) do
-      if is_nil(ms) and plan.kind == :generated,
+      if is_nil(ms) and plan.kind == :generated and is_nil(plan.db_context),
         do: read_result(execute.(plan.prefix <> text(query), params)),
         else: framed_read(execute, guard, query, params, plan, ms)
     end
@@ -700,7 +724,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
     result =
       try do
-        with :ok <- open_read(guard, read_only?, ms) do
+        with :ok <- open_read(guard, read_only?, if(plan.db_context, do: nil, else: ms)),
+             :ok <- context_admission(guard, Map.put(plan, :context_timeout, ms), true) do
           read_result(execute.(plan.prefix <> text(query), params))
         end
       rescue
@@ -809,6 +834,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # read's statement_timeout, set local to the transaction, in one statement;
   # the prior value comes back with restore_deadline/2. Without one nothing is
   # sent when the driver knows the encoding.
+  defp open_host_read(guard, ms, %{db_context: context} = plan) when not is_nil(context) do
+    SelectoDBPostgreSQL.DBContext.host_read(guard, context, Map.get(plan, :connection), ms)
+  end
+
   defp open_host_read(guard, nil, plan) do
     with :ok <- session_encoding(guard, plan), do: {:ok, nil}
   end
@@ -949,9 +978,24 @@ defmodule SelectoDBPostgreSQL.Adapter do
       prefix: Keyword.get(opts, :selecto_explain, ""),
       kind: Keyword.get(opts, :selecto_read_kind, :generated),
       deadline: deadline,
-      timeout: timeout
+      timeout: timeout,
+      db_context: Keyword.get(opts, :selecto_db_context)
     }
   end
+
+  defp context_admission(guard, plan, own?) do
+    SelectoDBPostgreSQL.DBContext.admit(
+      guard,
+      context_with_timeout(plan),
+      own?,
+      Map.get(plan, :connection)
+    )
+  end
+
+  defp context_with_timeout(%{db_context: nil}), do: nil
+
+  defp context_with_timeout(plan),
+    do: Map.put(plan.db_context, :timeout, Map.get(plan, :context_timeout))
 
   # The server deadline of a read (statement_timeout), sent only when one was
   # asked for (user ruling 2026-11-20): the caller's `:timeout`, or every read
@@ -1388,6 +1432,15 @@ defmodule SelectoDBPostgreSQL.Adapter do
   @impl Selecto.DB.WriteAdapter
   def execute_write_unsafe(connection, command, opts \\ [])
 
+  def execute_write_unsafe(
+        %Selecto.Runtime.Context{connection: connection} = runtime,
+        command,
+        opts
+      ) do
+    with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts),
+         do: execute_write_unsafe(connection, command, opts)
+  end
+
   def execute_write_unsafe(connection, %Command{} = command, opts) do
     with :ok <- validate_write_command(command) do
       with_write_transaction(connection, opts, fn transactional_connection, opts ->
@@ -1487,6 +1540,15 @@ defmodule SelectoDBPostgreSQL.Adapter do
   """
   @impl Selecto.DB.WriteAdapter
   def execute_prepared_write_unsafe(connection, prepare_fun, opts \\ [])
+
+  def execute_prepared_write_unsafe(
+        %Selecto.Runtime.Context{connection: connection} = runtime,
+        prepare_fun,
+        opts
+      ) do
+    with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts),
+         do: execute_prepared_write_unsafe(connection, prepare_fun, opts)
+  end
 
   def execute_prepared_write_unsafe(connection, prepare_fun, opts)
       when is_function(prepare_fun, 1) do
@@ -2289,6 +2351,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def rollup_sql(grouped_clauses), do: ["rollup( ", grouped_clauses, " )"]
 
   @impl true
+  def supports?(:db_context), do: true
+
   def supports?(feature) do
     feature in [
       :cte,
@@ -2507,6 +2571,35 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @impl true
+  def stream(%Selecto.Runtime.Context{connection: connection} = runtime, query, params, opts) do
+    with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts),
+         do: stream(connection, query, params, Keyword.put(opts, :selecto_read, true))
+  end
+
+  def stream(%DBConnection{} = connection, query, params, opts) do
+    context = Keyword.get(opts, :selecto_db_context)
+
+    if context && DBConnection.status(connection) == :transaction do
+      with {:ok, query, _opts} <- classify_read(query, opts),
+           :ok <-
+             SelectoDBPostgreSQL.DBContext.admit(
+               &guard_statement(connection, &1, &2),
+               context,
+               false,
+               connection
+             ) do
+        rows =
+          connection
+          |> Postgrex.stream(query, params, max_rows: Keyword.get(opts, :max_rows, 500))
+          |> Stream.flat_map(fn result -> Enum.map(result.rows, &{&1, result.columns}) end)
+
+        {:ok, rows}
+      end
+    else
+      {:error, stream_in_transaction()}
+    end
+  end
+
   def stream(connection, query, params, opts) do
     # A Selecto read's stream (Selecto.Executor.selecto_read?/1, captured here:
     # the stream's producer runs in its own process) is a read of its own.
@@ -2682,7 +2775,44 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp do_run_postgrex_transaction(connection, fun, opts) do
-    Postgrex.transaction(connection, fun, opts)
+    if context = Keyword.get(opts, :selecto_db_context) do
+      DBConnection.run(
+        connection,
+        fn conn ->
+          own? = DBConnection.status(conn) == :idle
+
+          if own? do
+            Postgrex.transaction(
+              conn,
+              fn tx ->
+                case SelectoDBPostgreSQL.DBContext.admit(
+                       &guard_statement(tx, &1, &2),
+                       context,
+                       true,
+                       tx
+                     ) do
+                  :ok -> fun.(tx)
+                  {:error, error} -> Postgrex.rollback(tx, error)
+                end
+              end,
+              opts
+            )
+          else
+            with :ok <-
+                   SelectoDBPostgreSQL.DBContext.admit(
+                     &guard_statement(conn, &1, &2),
+                     context,
+                     false,
+                     conn
+                   ),
+                 do: Postgrex.transaction(conn, fun, opts)
+          end
+        end,
+        client_cut(opts)
+      )
+    else
+      Postgrex.transaction(connection, fun, opts)
+    end
   rescue
     e ->
       {:error, safe_exception(e)}
@@ -2704,7 +2834,39 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp do_run_ecto_transaction(repo, fun, opts) do
-    repo.transaction(fn -> fun.(repo) end, opts)
+    if context = Keyword.get(opts, :selecto_db_context) do
+      repo.checkout(
+        fn ->
+          caller_owned? = ecto_in_transaction?(repo)
+
+          admission = fn own? ->
+            SelectoDBPostgreSQL.DBContext.admit(
+              &execute_ecto_query(repo, &1, &2, []),
+              context,
+              own?,
+              ecto_connection(repo)
+            )
+          end
+
+          if caller_owned? do
+            with :ok <- admission.(false), do: repo.transaction(fn -> fun.(repo) end, opts)
+          else
+            repo.transaction(
+              fn ->
+                case admission.(true) do
+                  :ok -> fun.(repo)
+                  {:error, error} -> repo.rollback(error)
+                end
+              end,
+              opts
+            )
+          end
+        end,
+        Keyword.take(opts, [:timeout])
+      )
+    else
+      repo.transaction(fn -> fun.(repo) end, opts)
+    end
   rescue
     exception -> {:error, safe_exception(exception)}
   catch
@@ -2723,6 +2885,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   @impl true
   def start_pool(connection_config, pool_config, pool_name) do
+    if Enum.any?(Selecto.DBContext.keys(), &Keyword.has_key?(connection_config, &1)) do
+      # Selecto.configure separates trusted declarations before managed pool
+      # construction. Direct pool users wrap the returned pool in DBContext.
+      {:error, Selecto.DBContext.error(:invalid_db_context)}
+    else
+      do_start_pool(connection_config, pool_config, pool_name)
+    end
+  end
+
+  defp do_start_pool(connection_config, pool_config, pool_name) do
     case Selecto.ConnectionPool.get_manager_pid_by_name(pool_name) do
       {:ok, manager_pid} ->
         Selecto.ConnectionPool.build_pool_ref_from_manager(manager_pid)
@@ -3089,7 +3261,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp control_sql?(sql),
     do:
       Regex.match?(
-        ~r/\A(?:BEGIN|ROLLBACK|(?:SAVEPOINT|RELEASE SAVEPOINT) selecto_[a-z]+_[0-9a-f]{16})\z/,
+        ~r/\A(?:BEGIN|ROLLBACK|SET TRANSACTION READ (?:ONLY|WRITE)|(?:SAVEPOINT|RELEASE SAVEPOINT) selecto_[a-z]+_[0-9a-f]{16})\z/,
         sql
       )
 
@@ -3769,7 +3941,15 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # managed transaction.
   defp with_postgres_transaction(%DBConnection{} = connection, opts, fun) do
     if DBConnection.status(connection) != :idle do
-      with_savepoint(&Postgrex.query(connection, &1, []), fn -> fun.(connection) end)
+      with :ok <-
+             SelectoDBPostgreSQL.DBContext.admit(
+               &guard_statement(connection, &1, &2),
+               Keyword.get(opts, :selecto_db_context),
+               false,
+               connection
+             ) do
+        with_savepoint(&Postgrex.query(connection, &1, []), fn -> fun.(connection) end)
+      end
     else
       with_native_postgres_transaction(connection, opts, fun)
     end
@@ -3876,6 +4056,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     case postgres_transaction(connection, opts, fun) do
       {:ok, results} -> {:ok, results}
       {:error, %Error{} = error} -> {:error, error}
+      {:error, %Selecto.Error{} = error} -> {:error, error}
       {:error, reason} -> {:error, write_error(:transaction_failed, reason)}
     end
   end
@@ -3925,13 +4106,20 @@ defmodule SelectoDBPostgreSQL.Adapter do
       if module_exports?(repo, :checkout, 1) do
         repo.checkout(
           fn ->
-            join_or_open_ecto_transaction(repo, transaction_opts, fun, ecto_in_transaction?(repo))
+            context_ecto_transaction(
+              repo,
+              opts,
+              transaction_opts,
+              fun,
+              ecto_in_transaction?(repo)
+            )
           end,
           Keyword.take(opts, [:timeout])
         )
       else
-        join_or_open_ecto_transaction(
+        context_ecto_transaction(
           repo,
+          opts,
           transaction_opts,
           fun,
           module_exports?(repo, :in_transaction?, 0) and repo.in_transaction?()
@@ -3941,11 +4129,32 @@ defmodule SelectoDBPostgreSQL.Adapter do
     case transaction_result do
       {:ok, results} -> {:ok, results}
       {:error, %Error{} = error} -> {:error, error}
+      {:error, %Selecto.Error{} = error} -> {:error, error}
       {:error, reason} -> {:error, write_error(:transaction_failed, reason)}
     end
   rescue
     exception ->
       {:error, write_error(:transaction_failed, exception)}
+  end
+
+  defp context_ecto_transaction(repo, opts, transaction_opts, fun, caller_owned?) do
+    admission = fn own? ->
+      SelectoDBPostgreSQL.DBContext.admit(
+        &execute_ecto_query(repo, &1, &2, []),
+        Keyword.get(opts, :selecto_db_context),
+        own?,
+        ecto_connection(repo)
+      )
+    end
+
+    if caller_owned? do
+      # The checkout serializes the probe and verification with the savepoint.
+      with :ok <- admission.(false),
+           do: join_or_open_ecto_transaction(repo, transaction_opts, fun, true)
+    else
+      own_fun = fn connection -> with :ok <- admission.(true), do: fun.(connection) end
+      join_or_open_ecto_transaction(repo, transaction_opts, own_fun, false)
+    end
   end
 
   defp join_or_open_ecto_transaction(repo, transaction_opts, fun, in_transaction?) do
@@ -4076,7 +4285,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
       fn transaction_connection ->
         Postgrex.query!(transaction_connection, @read_committed, [])
 
-        case fun.(transaction_connection) do
+        result =
+          with :ok <-
+                 SelectoDBPostgreSQL.DBContext.admit(
+                   &guard_statement(transaction_connection, &1, &2),
+                   Keyword.get(opts, :selecto_db_context),
+                   true,
+                   transaction_connection
+                 ),
+               do: fun.(transaction_connection)
+
+        case result do
           {:ok, results} -> results
           {:error, error} -> Postgrex.rollback(transaction_connection, error)
         end
@@ -4097,7 +4316,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp do_postgres_transaction(connection, opts, fun) do
     with {:ok, _} <- write_control(connection, "BEGIN ISOLATION LEVEL READ COMMITTED", opts) do
       try do
-        finish_owned_write(connection, opts, fun.(connection))
+        result =
+          with :ok <-
+                 SelectoDBPostgreSQL.DBContext.admit(
+                   &guard_statement(connection, &1, &2),
+                   Keyword.get(opts, :selecto_db_context),
+                   true,
+                   connection
+                 ),
+               do: fun.(connection)
+
+        finish_owned_write(connection, opts, result)
       rescue
         exception ->
           rollback_owned_write(connection, opts, {:error, exception})
@@ -4235,7 +4464,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
     own_stream_transaction(conn, stream_timeout, fn tx_conn ->
       if read? do
-        open_stream_read(tx_conn, read_only?)
+        open_stream_read(tx_conn, read_only?, opts)
       end
 
       try do
@@ -4244,6 +4473,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
         |> Enum.each(fn %Postgrex.Result{rows: rows, columns: columns} ->
           send_chunk.(rows, columns)
         end)
+
+        if read?, do: Postgrex.rollback(tx_conn, :selecto_read_complete)
       rescue
         error in Postgrex.Error ->
           if match?(%{postgres: %{code: :read_only_sql_transaction}}, error),
@@ -4253,12 +4484,25 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end)
   end
 
-  defp open_stream_read(connection, read_only?) do
+  defp open_stream_read(connection, read_only?, opts) do
     guard = &guard_statement(connection, &1, &2)
     plan = %{parameters: fn -> Postgrex.parameters(connection) end}
 
     with :ok <- session_encoding(guard, plan),
-         :ok <- open_read(guard, read_only?, nil) do
+         {:ok, _} <-
+           guard.(
+             control(
+               if(read_only?, do: "SET TRANSACTION READ ONLY", else: "SET TRANSACTION READ WRITE")
+             ),
+             []
+           ),
+         :ok <-
+           SelectoDBPostgreSQL.DBContext.admit(
+             guard,
+             Keyword.get(opts, :selecto_db_context),
+             true,
+             connection
+           ) do
       :ok
     else
       {:error, reason} -> Postgrex.rollback(connection, reason)
@@ -4298,6 +4542,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
           {^ref, {:chunk, rows, columns}} ->
             stream_rows = Enum.map(rows, &{&1, columns || []})
             {stream_rows, %{state | awaiting_ack?: true}}
+
+          {^ref, {:done, {:error, :selecto_read_complete}}} ->
+            {:halt, state}
 
           {^ref, {:done, {:ok, _}}} ->
             {:halt, state}
