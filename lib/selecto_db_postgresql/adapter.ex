@@ -420,7 +420,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  def execute(_connection, query, _params, _opts) when not (is_binary(query) or is_list(query)) do
+  def execute(connection, query, params, opts) do
+    with {:ok, opts} <- raw_context_options(opts),
+         do: raw_execute(connection, query, params, opts)
+  end
+
+  defp raw_execute(_connection, query, _params, _opts)
+       when not (is_binary(query) or is_list(query)) do
     {:error,
      %Selecto.Error{
        type: :query_error,
@@ -429,13 +435,21 @@ defmodule SelectoDBPostgreSQL.Adapter do
      }}
   end
 
-  def execute(connection, query, params, opts) do
+  defp raw_execute(connection, query, params, opts) do
     if Selecto.Executor.selecto_read?(opts) do
       with {:ok, query, opts} <- classify_read(query, opts) do
         guarded_read(connection, query, params, opts)
       end
     else
       execute_plain(connection, query, params, opts)
+    end
+  end
+
+  defp raw_context_options(opts) do
+    if opts[:selecto_db_context] do
+      {:ok, Keyword.delete(opts, :db_context)}
+    else
+      Selecto.DBContext.prepare(%{adapter: __MODULE__}, opts)
     end
   end
 
@@ -544,7 +558,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
         {:error, reason} -> {:error, reason}
       end
     else
-      execute_plain(connection, query, params, opts)
+      unchecked_read(connection, query, params, opts)
     end
   end
 
@@ -582,7 +596,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp guarded_read(connection, query, params, opts),
-    do: execute_plain(connection, query, params, opts)
+    do: unchecked_read(connection, query, params, opts)
+
+  defp unchecked_read(connection, query, params, opts) do
+    if opts[:selecto_db_context],
+      do: {:error, Selecto.DBContext.error(:db_context_refused)},
+      else: execute_plain(connection, query, params, opts)
+  end
 
   defp guarded_checkout(connection, query, params, opts) do
     opts =
@@ -676,7 +696,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
         run_guarded_read(
           &execute_ecto_query(repo, &1, &2, Keyword.take(opts, [:timeout])),
-          &execute_ecto_query(repo, &1, &2, Keyword.take(opts, [:timeout])),
+          fn sql, params ->
+            if opts[:selecto_db_context],
+              do: execute_ecto_guard(repo, sql, params, Keyword.take(opts, [:timeout])),
+              else: execute_ecto_query(repo, sql, params, Keyword.take(opts, [:timeout]))
+          end,
           in_transaction?,
           query,
           params,
@@ -1386,27 +1410,115 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @impl Selecto.DB.WriteAdapter
+  def with_db_context_preview(connection, opts, fun) do
+    with {:ok, opts} <- raw_context_options(opts),
+         do: do_context_preview(connection, opts, fun)
+  end
+
+  defp do_context_preview(connection, opts, fun) do
+    case connection do
+      {:pool, pool_ref} ->
+        if own_pool_reference?(pool_ref) do
+          with {:ok, pool} <- resolve_live_pool_pid(pool_ref),
+               do: with_db_context_preview(pool, opts, fun)
+        else
+          {:error, Selecto.DBContext.error(:db_context_refused)}
+        end
+
+      repo when is_atom(repo) and not is_nil(repo) ->
+        if ecto_repo?(repo) do
+          repo.checkout(fn ->
+            context_preview(
+              repo,
+              opts,
+              fun,
+              not ecto_in_transaction?(repo),
+              &execute_ecto_guard(repo, &1, &2, []),
+              ecto_connection(repo)
+            )
+          end)
+        else
+          postgrex_context_preview(connection, opts, fun)
+        end
+
+      _ ->
+        postgrex_context_preview(connection, opts, fun)
+    end
+  end
+
+  defp postgrex_context_preview(connection, opts, fun) do
+    DBConnection.run(
+      connection,
+      fn conn ->
+        context_preview(
+          conn,
+          opts,
+          fun,
+          DBConnection.status(conn) == :idle,
+          &guard_statement(conn, &1, &2),
+          conn
+        )
+      end,
+      client_cut(opts)
+    )
+  end
+
+  defp context_preview(connection, opts, fun, false, execute, identity) do
+    with :ok <-
+           SelectoDBPostgreSQL.DBContext.admit(
+             execute,
+             opts[:selecto_db_context],
+             false,
+             identity
+           ),
+         do: fun.(connection)
+  end
+
+  defp context_preview(connection, opts, fun, true, _execute, _identity) do
+    marker = make_ref()
+    # transaction/3 admits context before invoking work. Roll back even a
+    # successful preview; catalog/prepared-state projections never commit.
+    case transaction(connection, fn conn -> rollback(conn, {marker, fun.(conn)}) end, opts) do
+      {:error, {^marker, result}} -> result
+      {:error, _} = error -> error
+    end
+  end
+
+  @impl Selecto.DB.WriteAdapter
   def preview_write(connection, command, opts \\ [])
 
-  def preview_write(connection, %Graph{} = graph, opts) do
+  def preview_write(%Selecto.Runtime.Context{connection: connection} = runtime, command, opts) do
+    with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts),
+         do: preview_write(connection, command, opts)
+  end
+
+  def preview_write(connection, command, opts) do
+    with {:ok, opts} <- raw_context_options(opts) do
+      if opts[:selecto_db_context],
+        do: with_db_context_preview(connection, opts, &raw_preview_write(&1, command, opts)),
+        else: raw_preview_write(connection, command, opts)
+    end
+  end
+
+  defp raw_preview_write(connection, %Graph{} = graph, opts) do
     with :ok <- validate_write_graph(graph) do
       GraphCompiler.preview(graph, graph_server_major(connection, opts), opts)
     end
   end
 
-  def preview_write(_connection, %Batch{} = batch, opts) do
+  defp raw_preview_write(_connection, %Batch{} = batch, opts) do
     with :ok <- validate_write_batch(batch) do
       WriteCompiler.preview(batch, opts)
     end
   end
 
-  def preview_write(_connection, %Command{} = command, opts) do
+  defp raw_preview_write(_connection, %Command{} = command, opts) do
     with :ok <- validate_write_command(command) do
       WriteCompiler.preview(command, opts)
     end
   end
 
-  def preview_write(_connection, command, _opts), do: invalid_write_input(command)
+  defp raw_preview_write(_connection, command, _opts), do: invalid_write_input(command)
 
   @doc """
   Executes a governed write.
@@ -1441,7 +1553,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
          do: execute_write_unsafe(connection, command, opts)
   end
 
-  def execute_write_unsafe(connection, %Command{} = command, opts) do
+  def execute_write_unsafe(connection, command, opts) do
+    with {:ok, opts} <- raw_context_options(opts),
+         do: raw_execute_write_unsafe(connection, command, opts)
+  end
+
+  defp raw_execute_write_unsafe(connection, %Command{} = command, opts) do
     with :ok <- validate_write_command(command) do
       with_write_transaction(connection, opts, fn transactional_connection, opts ->
         execute_command_with_effects(transactional_connection, command, opts)
@@ -1449,7 +1566,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  def execute_write_unsafe(connection, %Batch{} = batch, opts) do
+  defp raw_execute_write_unsafe(connection, %Batch{} = batch, opts) do
     with :ok <- validate_write_batch(batch) do
       with_write_transaction(connection, opts, fn transactional_connection, opts ->
         execute_batch_with_effects(transactional_connection, batch, opts)
@@ -1457,7 +1574,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  def execute_write_unsafe(connection, %Graph{} = graph, opts) do
+  defp raw_execute_write_unsafe(connection, %Graph{} = graph, opts) do
     with :ok <- validate_write_graph(graph) do
       server_major = graph_server_major(connection, opts)
 
@@ -1467,7 +1584,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  def execute_write_unsafe(_connection, command, _opts), do: invalid_write_input(command)
+  defp raw_execute_write_unsafe(_connection, command, _opts), do: invalid_write_input(command)
 
   defp execute_command_with_effects(connection, command, opts) do
     with {:ok, result} <- execute_write_command(connection, command, opts),
@@ -1550,8 +1667,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
          do: execute_prepared_write_unsafe(connection, prepare_fun, opts)
   end
 
-  def execute_prepared_write_unsafe(connection, prepare_fun, opts)
-      when is_function(prepare_fun, 1) do
+  def execute_prepared_write_unsafe(connection, prepare_fun, opts) do
+    with {:ok, opts} <- raw_context_options(opts),
+         do: raw_execute_prepared_write_unsafe(connection, prepare_fun, opts)
+  end
+
+  defp raw_execute_prepared_write_unsafe(connection, prepare_fun, opts)
+       when is_function(prepare_fun, 1) do
     with_write_transaction(connection, opts, fn transactional_connection, opts ->
       protected_state_loader =
         &load_prepared_state(transactional_connection, &1, opts)
@@ -1569,7 +1691,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end)
   end
 
-  def execute_prepared_write_unsafe(_connection, prepare_fun, _opts),
+  defp raw_execute_prepared_write_unsafe(_connection, prepare_fun, _opts),
     do: invalid_preparation(prepare_fun)
 
   defp invalid_preparation(prepare_fun) do
@@ -2576,7 +2698,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
          do: stream(connection, query, params, Keyword.put(opts, :selecto_read, true))
   end
 
-  def stream(%DBConnection{} = connection, query, params, opts) do
+  def stream(connection, query, params, opts) do
+    with {:ok, opts} <- raw_context_options(opts),
+         do: raw_stream(connection, query, params, opts)
+  end
+
+  defp raw_stream(%DBConnection{} = connection, query, params, opts) do
     context = Keyword.get(opts, :selecto_db_context)
 
     if context && DBConnection.status(connection) == :transaction do
@@ -2600,7 +2727,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  def stream(connection, query, params, opts) do
+  defp raw_stream(connection, query, params, opts) do
     # A Selecto read's stream (Selecto.Executor.selecto_read?/1, captured here:
     # the stream's producer runs in its own process) is a read of its own.
     if Selecto.Executor.selecto_read?(opts) do
@@ -2739,12 +2866,22 @@ defmodule SelectoDBPostgreSQL.Adapter do
   @impl true
   def transaction(connection, fun, opts \\ [])
 
-  def transaction(%DBConnection{} = connection, fun, opts) when is_function(fun, 1) do
+  def transaction(%Selecto.Runtime.Context{connection: connection} = runtime, fun, opts) do
+    with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts),
+         do: transaction(connection, fun, opts)
+  end
+
+  def transaction(connection, fun, opts) do
+    with {:ok, opts} <- raw_context_options(opts),
+         do: raw_transaction(connection, fun, opts)
+  end
+
+  defp raw_transaction(%DBConnection{} = connection, fun, opts) when is_function(fun, 1) do
     run_postgrex_transaction(connection, fun, opts)
   end
 
-  def transaction(connection, fun, opts)
-      when is_function(fun, 1) and (is_pid(connection) or is_atom(connection)) do
+  defp raw_transaction(connection, fun, opts)
+       when is_function(fun, 1) and (is_pid(connection) or is_atom(connection)) do
     cond do
       ecto_repo?(connection) -> run_ecto_transaction(connection, fun, opts)
       valid_postgrex_connection?(connection) -> run_postgrex_transaction(connection, fun, opts)
@@ -2752,7 +2889,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  def transaction(pool_ref, fun, opts) when is_function(fun, 1) do
+  defp raw_transaction(pool_ref, fun, opts) when is_function(fun, 1) do
     transaction_from_managed_pool(pool_ref, fun, opts)
   end
 
@@ -2841,7 +2978,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
           admission = fn own? ->
             SelectoDBPostgreSQL.DBContext.admit(
-              &execute_ecto_query(repo, &1, &2, []),
+              &execute_ecto_guard(repo, &1, &2, []),
               context,
               own?,
               ecto_connection(repo)
@@ -3034,6 +3171,23 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
       _other ->
         true
+    end
+  end
+
+  # Admission binds contain private request values. The pinned driver handle
+  # bypasses Ecto's query logger and telemetry metadata entirely.
+  defp execute_ecto_guard(repo, sql, params, opts) do
+    case ecto_connection(repo) do
+      %DBConnection{} = connection ->
+        guard_statement(connection, sql, params)
+
+      _ ->
+        execute_ecto_query(
+          repo,
+          sql,
+          params,
+          Keyword.merge(opts, log: false, telemetry_event: nil)
+        )
     end
   end
 
@@ -4140,7 +4294,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp context_ecto_transaction(repo, opts, transaction_opts, fun, caller_owned?) do
     admission = fn own? ->
       SelectoDBPostgreSQL.DBContext.admit(
-        &execute_ecto_query(repo, &1, &2, []),
+        &execute_ecto_guard(repo, &1, &2, []),
         Keyword.get(opts, :selecto_db_context),
         own?,
         ecto_connection(repo)

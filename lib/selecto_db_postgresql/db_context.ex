@@ -19,8 +19,9 @@ defmodule SelectoDBPostgreSQL.DBContext do
   # first-use cache miss. All request values travel in extended-protocol binds.
   # MATERIALIZED dependencies fence role/catalog admission before mutations.
   defp check(execute, context, own?, connection) do
-    key = {context.identity, connection_identity(connection), context.role}
-    {login, backend} = if(context.role, do: RoleCache.get(key)) || {nil, nil}
+    identity = connection_identity(connection)
+    key = if identity, do: {context.identity, identity, context.role}
+    {login, backend} = if(context.role && key, do: RoleCache.get(key)) || {nil, nil}
     names = Enum.map(context.settings, &elem(&1, 0))
     values = Enum.map(context.settings, &elem(&1, 1))
     timeout = Map.get(context, :timeout)
@@ -74,7 +75,7 @@ defmodule SelectoDBPostgreSQL.DBContext do
     case execute.(sql, params) do
       {:ok, %{rows: [[true, effective, actual_login, actual_backend, actual, "UTF8", prior, _]]}} ->
         if own? or ((is_nil(context.role) or effective == context.role) and actual == values) do
-          if context.role, do: RoleCache.put(key, {actual_login, actual_backend})
+          if context.role && key, do: RoleCache.put(key, {actual_login, actual_backend})
           {:ok, if(timeout, do: prior)}
         else
           {:error, Contract.error(:db_context_mismatch)}
@@ -92,34 +93,52 @@ defmodule SelectoDBPostgreSQL.DBContext do
     :exit, _ -> {:error, Contract.error(:db_context_refused)}
   end
 
-  defp connection_identity(%DBConnection{pool_ref: pool_ref}), do: elem(pool_ref, 4)
+  # DBConnection has no public physical-connection identity. Recognize the
+  # tested Holder layout; a changed layout merely disables caching. SQL still
+  # checks live session_user/backend PID even on cache hits.
+  defp connection_identity(%DBConnection{pool_ref: {:pool_ref, _, _, _, holder, _}})
+       when is_reference(holder), do: holder
+
+  defp connection_identity(%DBConnection{}), do: nil
   defp connection_identity(connection), do: connection
 end
 
 defmodule SelectoDBPostgreSQL.DBContext.RoleCache do
   @moduledoc false
   use GenServer
-  def get(key), do: call({:get, key})
-  def put(key, value), do: call({:put, key, value})
 
-  defp call(message) do
-    case GenServer.start(__MODULE__, %{}, name: __MODULE__) do
-      {:ok, _} -> :ok
-      {:error, {:already_started, _}} -> :ok
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  def get(key) do
+    case :ets.lookup(__MODULE__, :erlang.phash2(key, 1024)) do
+      [{_slot, ^key, value}] -> value
+      _ -> nil
     end
+  rescue
+    ArgumentError -> nil
+  end
 
-    GenServer.call(__MODULE__, message)
+  def put(key, value) do
+    # Bounded, value-free optimization. Admission remains correct if the cache
+    # is absent during a supervisor restart or another writer replaces a slot.
+    # Fixed slots make the bound exact even with concurrent writers. A hash
+    # collision only evicts an optimization; lookup compares the full key.
+    :ets.insert(__MODULE__, {:erlang.phash2(key, 1024), key, value})
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   @impl true
-  def init(state), do: {:ok, state}
-  @impl true
-  def handle_call({:get, key}, _, state), do: {:reply, Map.get(state, key), state}
+  def init(_opts) do
+    :ets.new(__MODULE__, [
+      :named_table,
+      :public,
+      :set,
+      read_concurrency: true,
+      write_concurrency: true
+    ])
 
-  def handle_call({:put, key, value}, _, state) do
-    # Bounded, value-free cache. Live session_user/backend identity is compared
-    # in the same catalog gate even on a hit (including transaction poolers).
-    state = if map_size(state) >= 1024, do: %{}, else: state
-    {:reply, :ok, Map.put(state, key, value)}
+    {:ok, nil}
   end
 end

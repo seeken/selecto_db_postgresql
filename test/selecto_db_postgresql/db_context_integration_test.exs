@@ -29,7 +29,7 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
         do: Postgrex.query!(pool, sql, [])
 
     runtime =
-      Selecto.DBContext.configure(Adapter, pool,
+      Selecto.DBContext.configure!(Adapter, pool,
         allowed_roles: [@role],
         allowed_settings: ["app."]
       )
@@ -148,7 +148,7 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
     end
 
     binding =
-      Selecto.DBContext.configure(Adapter, ctx.pool,
+      Selecto.DBContext.configure!(Adapter, ctx.pool,
         allowed_roles: [@role],
         allowed_settings: ["app."],
         tenant_binding: %{setting: "app.tenant_id"}
@@ -233,7 +233,7 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
     )
 
     runtime =
-      Selecto.DBContext.configure(Adapter, ContextRepo,
+      Selecto.DBContext.configure!(Adapter, ContextRepo,
         allowed_roles: [@role],
         allowed_settings: ["app."]
       )
@@ -292,7 +292,7 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
              rows(ctx.engine, db_context: [settings: %{"app.tenant_id" => "7"}])
 
     runtime =
-      Selecto.DBContext.configure(Adapter, ctx.pool,
+      Selecto.DBContext.configure!(Adapter, ctx.pool,
         allowed_roles: ["selecto_test_context_missing"],
         allowed_settings: ["app."]
       )
@@ -671,5 +671,471 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
   defp adapter_opts(engine, opts) do
     {:ok, opts} = Selecto.DBContext.prepare(engine, opts)
     opts
+  end
+
+  @tag :review
+  test "review 1: explain admits required context and ANALYZE observes RLS", ctx do
+    runtime =
+      Selecto.DBContext.configure!(Adapter, ctx.pool,
+        allowed_roles: [@role],
+        allowed_settings: ["app."],
+        db_context: :required
+      )
+
+    engine = Selecto.configure!(domain(), runtime, adapter: Adapter)
+    assert {:error, %{code: :db_context_required}} = Selecto.explain(query(engine))
+    assert {:error, %{code: :db_context_required}} = Selecto.explain_analyze(query(engine))
+
+    assert {:ok, plan} =
+             Selecto.explain_analyze(query(engine), db_context: @context, format: :json)
+
+    [json] = hd(plan.rows)
+    decoded = if is_binary(json), do: Jason.decode!(json), else: json
+    assert hd(decoded)["Plan"]["Actual Rows"] == 2
+  end
+
+  @tag :review
+  test "review 2: Ecto metadata and hooked reads verify the caller connection", _ctx do
+    start_supervised!(
+      {ContextRepo, Keyword.merge(ConnectionOptions.options(), pool_size: 2, log: false)}
+    )
+
+    runtime =
+      Selecto.DBContext.configure!(Adapter, ContextRepo,
+        allowed_roles: [@role],
+        allowed_settings: ["app."]
+      )
+
+    engine = Selecto.configure!(domain(), runtime, adapter: Adapter) |> query()
+
+    assert {:ok, :ok} =
+             ContextRepo.transaction(fn ->
+               Ecto.Adapters.SQL.query!(
+                 ContextRepo,
+                 "SELECT set_config('role',$1,true),set_config('app.tenant_id','8',true)",
+                 [@role]
+               )
+
+               for work <- [
+                     fn -> Selecto.execute_with_metadata(engine, db_context: @context) end,
+                     fn -> Selecto.execute_count_with_metadata(engine, db_context: @context) end,
+                     fn ->
+                       Selecto.execute_projection_sum_with_metadata(engine, "id",
+                         db_context: @context
+                       )
+                     end
+                   ] do
+                 assert {:error, %{code: :db_context_mismatch}} = work.()
+               end
+
+               Selecto.Performance.Hooks.register(:before_execution, fn context -> context end)
+
+               try do
+                 assert {:error, %{code: :db_context_mismatch}} =
+                          Selecto.execute(engine, db_context: @context)
+               after
+                 Selecto.Performance.Hooks.unregister(:before_execution)
+               end
+
+               assert %{rows: [[@role, "8"]]} =
+                        Ecto.Adapters.SQL.query!(
+                          ContextRepo,
+                          "SELECT current_user,current_setting('app.tenant_id')",
+                          []
+                        )
+
+               :ok
+             end)
+  end
+
+  @tag :review
+  test "review 3: foreign pool never executes an unguarded context read", ctx do
+    pool = %{adapter: __MODULE__.ForeignPoolAdapter, connection: ctx.pool}
+
+    runtime =
+      Selecto.DBContext.configure!(Adapter, {:pool, pool},
+        allowed_roles: [@role],
+        allowed_settings: ["app."]
+      )
+
+    assert {:error, %{code: :db_context_refused}} =
+             Selecto.DBContext.execute(runtime, "SELECT 1", [], db_context: @context)
+  end
+
+  defmodule ForeignPoolAdapter do
+    def execute(connection, sql, params, _opts), do: Postgrex.query(connection, sql, params)
+  end
+
+  @tag :review
+  test "review 4: previews and dry runs admit context before planning", ctx do
+    runtime =
+      Selecto.DBContext.configure!(Adapter, ctx.pool,
+        allowed_roles: [@role],
+        allowed_settings: ["app."],
+        db_context: :required
+      )
+
+    engine = Selecto.configure!(domain(), runtime, adapter: Adapter)
+    operation = update(engine, 1)
+    assert {:error, %{code: :db_context_required}} = SelectoUpdato.preview(operation, engine)
+    assert {:error, %{code: :db_context_required}} = SelectoUpdato.dry_run(operation, engine)
+
+    assert {:error, %{code: :db_context_required}} =
+             Selecto.Write.preview(engine, %Selecto.Write.Command{
+               operation: :update,
+               relation: "selecto_test_context_items"
+             })
+
+    assert {:error, %{code: :db_context_required}} =
+             SelectoUpdato.NativeAction.preview(Selecto.action(engine, :missing), [])
+
+    assert {:ok, _} = SelectoUpdato.preview(operation, engine, db_context: @context)
+  end
+
+  @tag :review
+  test "review 5: Ecto admission parameters never enter query telemetry or logs", _ctx do
+    start_supervised!(
+      {ContextRepo,
+       Keyword.merge(ConnectionOptions.options(),
+         pool_size: 1,
+         log: :debug,
+         telemetry_prefix: [:review_repo]
+       )}
+    )
+
+    runtime =
+      Selecto.DBContext.configure!(Adapter, ContextRepo,
+        allowed_roles: [@role],
+        allowed_settings: ["app."]
+      )
+
+    engine = Selecto.configure!(domain(), runtime, adapter: Adapter)
+    parent = self()
+    id = make_ref()
+
+    :telemetry.attach(
+      id,
+      [:review_repo, :query],
+      fn _, _, metadata, _ -> send(parent, {:ecto_context, metadata}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    context = [
+      role: @role,
+      settings: %{"app.tenant_id" => "7", "app.secret" => "PRIVATE-REVIEW-MARKER"}
+    ]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = rows(engine, db_context: context)
+        assert {:ok, :ok} = Selecto.transaction(engine, fn _ -> :ok end, db_context: context)
+        assert {:ok, _} = SelectoUpdato.execute(update(engine, 1), engine, db_context: context)
+        assert {:ok, _} = SelectoUpdato.preview(update(engine, 1), engine, db_context: context)
+      end)
+
+    records = drain_ecto([])
+    assert records != []
+    refute inspect(records) =~ "PRIVATE-REVIEW-MARKER"
+    refute log =~ "PRIVATE-REVIEW-MARKER"
+  end
+
+  defp drain_ecto(acc) do
+    receive do
+      {:ecto_context, record} -> drain_ecto([record | acc])
+    after
+      0 -> acc
+    end
+  end
+
+  @tag :review
+  test "review 6: configure third argument retains declarations", ctx do
+    assert_raise Selecto.Error, fn ->
+      Selecto.configure!(domain(), ctx.runtime, adapter: Adapter, db_context: :required)
+    end
+
+    engine =
+      Selecto.configure!(domain(), ctx.pool,
+        adapter: Adapter,
+        allowed_roles: [@role],
+        allowed_settings: ["app."],
+        db_context: :required
+      )
+
+    assert {:error, %{code: :db_context_required}} = rows(engine, [])
+    assert {:ok, {[[1], [2]], _, _}} = rows(engine, db_context: @context)
+  end
+
+  @tag :review
+  test "review 7: raw adapter requests refuse and declared transaction works", ctx do
+    assert {:error, %{code: :invalid_db_context}} =
+             Adapter.execute(ctx.pool, "SELECT 1", [], db_context: @context)
+
+    assert {:error, %{code: :invalid_db_context}} =
+             Adapter.stream(ctx.pool, "SELECT 1", [], db_context: @context)
+
+    assert {:error, %{code: :invalid_db_context}} =
+             Adapter.transaction(ctx.pool, fn _ -> flunk("raw callback") end,
+               db_context: @context
+             )
+
+    {:ok, command, _} = SelectoUpdato.PortableCommand.compile(update(ctx.engine, 3))
+
+    assert {:error, %{code: :invalid_db_context}} =
+             Adapter.preview_write(ctx.pool, command, db_context: @context)
+
+    assert {:ok, _} = Adapter.preview_write(ctx.runtime, command, db_context: @context)
+
+    assert {:error, %{code: :invalid_db_context}} =
+             Adapter.execute_write_unsafe(ctx.pool, command, db_context: @context)
+
+    assert {:error, %{code: :invalid_db_context}} =
+             Adapter.execute_prepared_write_unsafe(ctx.pool, fn _ -> flunk("raw prepare") end,
+               db_context: @context
+             )
+
+    assert {:ok, :ok} =
+             Adapter.transaction(
+               ctx.runtime,
+               fn conn ->
+                 assert %{rows: [[@role, "7"]]} =
+                          Postgrex.query!(
+                            conn,
+                            "SELECT current_user,current_setting('app.tenant_id')",
+                            []
+                          )
+
+                 :ok
+               end,
+               db_context: @context
+             )
+  end
+
+  @tag :review
+  test "review 8: duplicate and misspelled declarations refuse", ctx do
+    for opts <- [
+          [db_contexts: :required],
+          [allowed_roles: [@role], allowed_roles: []],
+          [allowed_settings: ["app."], tenant_binding: [setting: "app.a", setting: "app.b"]]
+        ] do
+      assert_raise Selecto.Error, fn -> Selecto.DBContext.configure!(Adapter, ctx.pool, opts) end
+    end
+
+    assert {:error, %{code: :invalid_db_context}} =
+             rows(ctx.engine, db_context: [role: "bad", role: @role])
+  end
+
+  @tag :review
+  test "review 10: nil role is an omitted optional role", ctx do
+    assert {:ok, _} =
+             Selecto.DBContext.prepare(%{runtime: ctx.runtime},
+               db_context: [role: nil, settings: %{"app.tenant_id" => "7"}]
+             )
+
+    assert {:ok, _} = rows(ctx.engine, db_context: [role: nil, settings: %{}])
+  end
+
+  @tag :review
+  test "review 9: unknown DBConnection holder layout uses uncached admission", _ctx do
+    context = %{identity: make_ref(), role: @role, settings: [{"app.tenant_id", "7"}]}
+
+    execute = fn _, params ->
+      assert Enum.at(params, 1) == nil
+      {:ok, %{rows: [[true, @role, "login", 123, ["7"], "UTF8", "0", nil]]}}
+    end
+
+    assert :ok =
+             SelectoDBPostgreSQL.DBContext.admit(execute, context, true, %DBConnection{
+               pool_ref: {:future_layout}
+             })
+  end
+
+  defmodule PreviewProbeAdapter do
+    alias SelectoDBPostgreSQL.Adapter
+    defdelegate supports?(feature), to: Adapter
+    defdelegate with_db_context_preview(connection, opts, fun), to: Adapter
+    def name, do: :postgresql
+
+    def write_capabilities(connection) do
+      assert_context(connection)
+      Adapter.write_capabilities(connection)
+    end
+
+    def preview_write(connection, command, opts) do
+      assert_context(connection)
+      Adapter.preview_write(connection, command, opts)
+    end
+
+    defp assert_context(connection) do
+      result =
+        if is_atom(connection),
+          do:
+            Ecto.Adapters.SQL.query!(
+              connection,
+              "SELECT current_user,current_setting('app.tenant_id'),count(*) FROM selecto_test_context_items",
+              []
+            ),
+          else:
+            Postgrex.query!(
+              connection,
+              "SELECT current_user,current_setting('app.tenant_id'),count(*) FROM selecto_test_context_items",
+              []
+            )
+
+      send(self(), {:preview_context, result.rows})
+    end
+  end
+
+  @tag :review
+  test "review 4: preview catalog reads are confined and borrowed mismatches preserve work",
+       ctx do
+    engine = %{
+      ctx.engine
+      | adapter: PreviewProbeAdapter,
+        runtime: %{ctx.runtime | adapter: PreviewProbeAdapter}
+    }
+
+    assert {:ok, _} = SelectoUpdato.preview(update(engine, 1), engine, db_context: @context)
+    for _ <- 1..3, do: assert_received({:preview_context, [[@role, "7", 2]]})
+
+    assert %{rows: [[true, nil]]} =
+             Postgrex.query!(
+               ctx.pool,
+               "SELECT current_user=session_user,NULLIF(current_setting('app.tenant_id',true),'')",
+               []
+             )
+
+    assert {:ok, :ok} =
+             Postgrex.transaction(ctx.pool, fn conn ->
+               Postgrex.query!(
+                 conn,
+                 "UPDATE selecto_test_context_items SET name='host' WHERE id=1",
+                 []
+               )
+
+               borrowed = Selecto.with_runtime_connection(engine, conn)
+
+               assert {:error, %{code: :db_context_mismatch}} =
+                        SelectoUpdato.preview(update(borrowed, 1), borrowed, db_context: @context)
+
+               refute_received {:preview_context, _}
+               assert DBConnection.status(conn) == :transaction
+
+               assert %{rows: [["host"]]} =
+                        Postgrex.query!(
+                          conn,
+                          "SELECT name FROM selecto_test_context_items WHERE id=1",
+                          []
+                        )
+
+               :ok
+             end)
+
+    unsafe = [role: "selecto_test_context_missing", settings: %{"app.tenant_id" => "7"}]
+
+    runtime =
+      Selecto.DBContext.configure!(Adapter, ctx.pool,
+        allowed_roles: ["selecto_test_context_missing"],
+        allowed_settings: ["app."]
+      )
+
+    engine = Selecto.configure!(domain(), runtime, adapter: Adapter)
+
+    assert {:error, %{code: :db_context_role_refused}} =
+             SelectoUpdato.preview(update(engine, 1), engine, db_context: unsafe)
+  end
+
+  @tag :review
+  test "review 9: role cache reads do not wait for its owner and restart loses only the optimization",
+       ctx do
+    assert {:ok, _} = rows(ctx.engine, db_context: @context)
+    cache = Process.whereis(SelectoDBPostgreSQL.DBContext.RoleCache)
+    :sys.suspend(cache)
+
+    try do
+      assert {:ok, _} = rows(ctx.engine, db_context: @context, timeout: 500)
+    after
+      :sys.resume(cache)
+    end
+
+    assert :ok =
+             Supervisor.terminate_child(
+               SelectoDBPostgreSQL.Supervisor,
+               SelectoDBPostgreSQL.DBContext.RoleCache
+             )
+
+    assert {:ok, _} =
+             Supervisor.restart_child(
+               SelectoDBPostgreSQL.Supervisor,
+               SelectoDBPostgreSQL.DBContext.RoleCache
+             )
+
+    assert {:ok, _} = rows(ctx.engine, db_context: @context)
+  end
+
+  @tag :review
+  test "review 10: write operation failures retain role attribution without values", ctx do
+    parent = self()
+    bad = update(ctx.engine, 1) |> SelectoUpdato.update(%{unknown_field: "bad"})
+
+    assert {:error, _} =
+             Selecto.Telemetry.Runtime.scope(
+               %{observer: fn record -> send(parent, {:context_record, record}) end},
+               fn ->
+                 SelectoUpdato.execute(bad, ctx.engine,
+                   db_context: [role: @role, settings: %{"app.secret" => "PRIVATE-WRITE-REVIEW"}]
+                 )
+               end
+             )
+
+    records = drain_records([])
+
+    assert Enum.any?(records, fn record ->
+             record[:attributes]["selecto.operation.kind"] == "write_execute" and
+               record[:attributes]["selecto.db_context.role"] == @role
+           end)
+
+    refute inspect(records) =~ "PRIVATE-WRITE-REVIEW"
+  end
+
+  @tag :review
+  test "review 4: preview tenant binding refuses before any transaction or catalog query", ctx do
+    runtime =
+      Selecto.DBContext.configure!(Adapter, ctx.pool,
+        allowed_roles: [@role],
+        allowed_settings: ["app."],
+        tenant_binding: %{setting: "app.tenant_id"}
+      )
+
+    d = put_in(domain(), [:source, :tenant_field], :tenant_id)
+    engine = Selecto.configure!(d, runtime, adapter: Adapter) |> Selecto.with_tenant(7)
+    operation = update(engine, 1)
+    command = %Selecto.Write.Command{operation: :update, relation: "selecto_test_context_items"}
+
+    for context <- [nil, [role: @role, settings: %{"app.tenant_id" => "8"}]] do
+      for work <- [
+            fn -> SelectoUpdato.preview(operation, engine, db_context: context) end,
+            fn ->
+              Selecto.Write.preview(
+                engine,
+                command,
+                db_context: context,
+                selecto_db_context: %{role: @role}
+              )
+            end,
+            fn ->
+              SelectoUpdato.NativeAction.preview(Selecto.action(engine, :missing),
+                db_context: context
+              )
+            end
+          ] do
+        {result, calls} = WireTrace.calls(work)
+        assert {:error, %{code: :db_context_tenant_mismatch}} = result
+        assert calls == []
+      end
+    end
+
+    assert {:ok, _} = SelectoUpdato.preview(operation, engine, db_context: @context)
   end
 end

@@ -450,7 +450,7 @@ deferred.
 `Adapter.connect/1` accepts trusted `allowed_roles`, `allowed_settings`,
 `db_context: :optional | :required`, and `tenant_binding` options. With these
 declarations it returns a `Selecto.Runtime.Context` for `Selecto.configure!/2`.
-For an existing pool use `Selecto.DBContext.configure(Adapter, pool, options)`.
+For an existing pool use `Selecto.DBContext.configure!(Adapter, pool, options)`.
 Execute with `db_context: [role: "app_user", settings: %{"app.tenant_id" => "7"}]`.
 Reads/streams roll back their context; governed writes commit or roll back it.
 Caller-owned transactions are verified without changing role/settings.

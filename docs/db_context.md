@@ -7,7 +7,7 @@ parse JWTs or grant tenant authority from a request setting.
 Declare trusted configuration when constructing a runtime for an existing pool:
 
 ```elixir
-runtime = Selecto.DBContext.configure(SelectoDBPostgreSQL.Adapter, pool,
+runtime = Selecto.DBContext.configure!(SelectoDBPostgreSQL.Adapter, pool,
   allowed_roles: ["app_user"],
   allowed_settings: ["app."],
   db_context: :required,
@@ -36,11 +36,11 @@ perform the same backend and required-context refusals before adapter dispatch.
 The PostgreSQL adapter's `connect/1` also accepts these four trusted options
 alongside Postgrex connection options. With declarations it returns a
 `Selecto.Runtime.Context`; pass it directly to `Selecto.configure!/2`.
-`Selecto.DBContext.configure/3` does not open or own a host pool.
+`Selecto.DBContext.configure!/3` does not open or own a host pool.
 Connection options passed to `Selecto.configure!/3`, including `pool: true`,
 accept the same declarations; core retains them before constructing the pool.
 For direct `ConnectionPool.start_pool/2`, construct the pool first and wrap
-`{:pool, pool_ref}` with `Selecto.DBContext.configure/3`. Declarations
+`{:pool, pool_ref}` with `Selecto.DBContext.configure!/3`. Declarations
 remain attached when rebinding an engine with `Selecto.with_runtime_connection/2`.
 
 Nothing is allowed by default. Roles match exactly. Settings match exact names
@@ -59,7 +59,7 @@ Missing, malformed or differing values refuse `db_context_tenant_mismatch`.
 JSON settings support a dotted object path:
 
 ```elixir
-runtime = Selecto.DBContext.configure(SelectoDBPostgreSQL.Adapter, pool,
+runtime = Selecto.DBContext.configure!(SelectoDBPostgreSQL.Adapter, pool,
   allowed_roles: ["authenticated"],
   allowed_settings: ["request.jwt.claims"],
   tenant_binding: %{setting: "request.jwt.claims", path: "app_metadata.tenant_id"})
@@ -111,7 +111,7 @@ set: use separately owned protected tables and appropriate grants.
 Adapters without an implemented transaction-local row-policy mapping (including
 SQLite, MySQL, MariaDB, DuckDB, SQL Server and Oracle) refuse nonempty context with
 `unsupported_feature`; required omissions refuse `db_context_required`.
-Use `Selecto.DBContext.configure/3` for their trusted declarations.
+Use `Selecto.DBContext.configure!/3` for their trusted declarations.
 Other codes are `invalid_db_context`, `db_context_role_refused`,
 `db_context_tenant_mismatch`, `db_context_mismatch`, and sanitized
 `db_context_refused`. Admission failures omit SQL, setting values, claims,
@@ -128,3 +128,13 @@ frame when context is requested. Native socket-send tests measure these costs;
 the work report records reads, writes, streams and caller transactions.
 The DX profiles certify the enumerated synthetic fixtures, not authentication,
 arbitrary policies, every pooler or concurrent host mutation.
+
+Review fixes cover direct declared runtime transactions and previews, and refuse
+undeclared context on raw adapter operations. Foreign pool references refuse
+context reads. Preview catalog/state reads use a pinned context transaction,
+with rollback when owned and verification when borrowed. Ecto setup binds use
+the checked-out driver handle, bypassing Ecto logs/query events; fallback query
+options disable both. The supervised role cache uses concurrent ETS access and
+1,024 fixed slots; an unrecognized DBConnection holder layout disables caching
+without disabling admission. `Selecto.DBContext.configure/3` now returns a tagged
+result; `configure!/3` returns a runtime or raises.

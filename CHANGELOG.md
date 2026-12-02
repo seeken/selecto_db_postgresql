@@ -4,6 +4,9 @@ CHANGES
 V 0.6.0 (unreleased alpha migration)
 ----------------------------------
 
+- Fix database context admission for diagnostics, foreign pools, direct runtime
+  transactions and previews. Keep Ecto setup parameters out of query logs and
+  telemetry, and supervise the bounded concurrent ETS role cache.
 - Add database row-policy context with bound role/settings, first-use role
   admission, tenant binding, owned-transaction setup and caller-state verification.
   Streams pin their context connection; successful read streams roll back.

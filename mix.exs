@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
-  @selecto_ref "a60666271e79cb675e5b5d818086e92da6252d94"
+  @selecto_ref "d6c18b0c05bfa2e080aaea0c10dca1feb82c4eb2"
   @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 
@@ -29,7 +29,8 @@ defmodule SelectoDBPostgreSQL.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :crypto]
+      extra_applications: [:logger, :crypto],
+      mod: {SelectoDBPostgreSQL.Application, []}
     ]
   end
 
