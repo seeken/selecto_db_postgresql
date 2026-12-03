@@ -24,6 +24,12 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       opts
       |> Keyword.put(:write_field_types, Map.get(command.metadata, :field_types, %{}))
       |> Keyword.put(:tenant_fields, tenant_fields(command.metadata))
+      |> Keyword.put(
+        :mutation_field_types,
+        Map.new(Map.get(command.metadata, :field_types, %{}), fn {field, type} ->
+          {to_string(field), type}
+        end)
+      )
 
     case command.operation do
       :insert ->
@@ -463,6 +469,9 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   @doc false
   def compile_value(value, opts \\ [], offset \\ 0)
+
+  def compile_value({:mutation, ast}, opts, offset),
+    do: SelectoDBPostgreSQL.Mutation.compile(ast, opts, offset)
 
   def compile_value({:literal, {:system, :now}}, _opts, _offset),
     do: {:ok, %{text: "CURRENT_TIMESTAMP", params: []}}

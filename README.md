@@ -404,6 +404,20 @@ The adapter executes `Selecto.Write.Graph` inside one native transaction. It
 resolves generated parent keys, enforces every row cardinality, and rolls back
 the complete graph on any ownership or statement failure.
 
+`SelectoUpdato.DirectWrite.execute_graph/4` can infer creation-only composition
+from validated, immediate, single-column foreign keys on non-null child
+columns. PostgreSQL catalogs establish the physical edge and child cardinality;
+relation locks protect that proof until dispatch, where the edges are checked
+again. This inference grants inserts only, without granting update or cleanup.
+
+Governed writes support bounded mutation trees for arithmetic, field references,
+typed nulls and coalesce. Operands use numbered parameters, and simultaneous
+assignments read the prior row. Native rule candidates use the column's storage
+type, precision and collation in a temporary projection rolled back to a
+savepoint. Required rules depending on unknown defaults, identities or generated
+values fail closed before business DML. These capabilities do not provide a
+protected upsert-rule strategy.
+
 Owned-set sync automatically selects the strongest safe strategy supported by
 the connected server:
 

@@ -1395,6 +1395,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
       delete: true,
       write_graph: true,
       prepared_candidate_state: true,
+      graph_domain_inference: true,
+      native_rule_candidates: true,
+      mutation_expressions: true,
       native_constraint_mapping: true,
       returning: true,
       generated_keys: :returning,
@@ -1773,6 +1776,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
      )}
   end
 
+  defp load_prepared_state(connection, {:write_graph_domain, domain}, opts),
+    do: SelectoDBPostgreSQL.GraphDomainInference.infer(connection, domain, opts)
+
+  defp load_prepared_state(connection, %Selecto.Write.RuleCandidateRequest{} = request, opts),
+    do: SelectoDBPostgreSQL.RuleCandidate.project(connection, request, opts)
+
   defp load_prepared_state(connection, %CandidateRequest{} = request, opts),
     do: load_candidate_state(connection, request, opts)
 
@@ -2114,6 +2123,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp execute_graph(connection, %Graph{} = graph, server_major, opts) do
+    with :ok <- SelectoDBPostgreSQL.GraphDomainInference.validate(connection, graph, opts) do
+      do_execute_graph(connection, graph, server_major, opts)
+    end
+  end
+
+  defp do_execute_graph(connection, %Graph{} = graph, server_major, opts) do
     graph.nodes
     |> Enum.reduce_while({:ok, %{}, 0, []}, fn node, {:ok, results, affected_rows, strategies} ->
       with {:ok, materialized} <- Materializer.materialize_node(node, results),
@@ -4383,6 +4398,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
         category: category,
         constraint: Map.get(native, :constraint),
         column: Map.get(native, :column),
+        table: Map.get(native, :table),
         recoverable?: true
       }
 

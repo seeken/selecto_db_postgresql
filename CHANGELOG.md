@@ -4,6 +4,9 @@ CHANGES
 V 0.6.0 (unreleased alpha migration)
 ----------------------------------
 
+- Add catalog-backed creation graph inference, native stored rule candidates,
+  and parameterized bounded mutation expressions for governed direct writes.
+  Preserve native table and column evidence for graph constraint failures.
 - Fix database context admission for diagnostics, foreign pools, direct runtime
   transactions and previews. Keep Ecto setup parameters out of query logs and
   telemetry, and supervise the bounded concurrent ETS role cache.
