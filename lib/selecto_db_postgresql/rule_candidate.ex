@@ -2,7 +2,7 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
   @moduledoc false
 
   alias Selecto.Write.{Error, RecordState, RuleCandidateRequest}
-  alias SelectoDBPostgreSQL.{Adapter, Mutation, WriteCompiler}
+  alias SelectoDBPostgreSQL.{Adapter, Mutation}
 
   # Use assignment coercion, rather than an explicit cast (varchar casts can
   # silently truncate). The scratch row has the target's physical types and
@@ -37,9 +37,9 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
            Adapter.execute(connection, @columns_sql, [relation], opts),
          schema = Map.new(rows, fn [field | facts] -> {field, facts} end),
          {:ok, request} <- available_dependencies(request, schema),
-         {:ok, request} <- Mutation.resolve(connection, request, opts),
-         {:ok, fields, definitions, params} <- columns(request, schema) do
-      project_row(connection, request, fields, definitions, params, opts)
+         {:ok, fields, definitions} <- columns(request, schema),
+         {:ok, projection} <- Mutation.select(request, schema) do
+      project_row(connection, request, fields, definitions, projection, schema, opts)
     else
       _ -> pending()
     end
@@ -101,17 +101,15 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
 
     request.values
     |> Enum.sort_by(fn {field, _} -> to_string(field) end)
-    |> Enum.reduce_while({:ok, [], [], []}, fn {field, value},
-                                               {:ok, fields, definitions, params} ->
+    |> Enum.reduce_while({:ok, [], []}, fn {field, _value}, {:ok, fields, definitions} ->
       field = to_string(field)
 
       with {:ok, type} <- Map.fetch(types, field),
            [declared, _default, _identity, false, "b", collation] <- Map.get(schema, field),
-           true <- compatible?(to_string(type), declared),
-           {:ok, compiled} <- WriteCompiler.compile_value({:literal, value}, [], length(params)) do
+           true <- compatible?(to_string(type), declared) do
         definition = Adapter.quote_identifier(field) <> " " <> declared
         definition = if collation, do: definition <> " COLLATE " <> collation, else: definition
-        {:cont, {:ok, fields ++ [field], definitions ++ [definition], params ++ compiled.params}}
+        {:cont, {:ok, fields ++ [field], definitions ++ [definition]}}
       else
         _ -> {:halt, pending()}
       end
@@ -129,6 +127,7 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
   defp compatible?(kind, declared) when kind in ["string", "text"],
     do: declared == "text" or String.starts_with?(declared, ["character varying", "character("])
 
+  defp compatible?("uuid", "uuid"), do: true
   defp compatible?("date", "date"), do: true
 
   defp compatible?(kind, declared) when kind in ["naive_datetime", "naive_datetime_usec"],
@@ -142,10 +141,10 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
 
   defp compatible?(_, _), do: false
 
-  defp project_row(_connection, request, [], _definitions, _params, _opts),
+  defp project_row(_connection, request, [], _definitions, _projection, _schema, _opts),
     do: {:ok, %RecordState{values: request.values, complete?: true, protection: :serializable}}
 
-  defp project_row(connection, _request, fields, definitions, params, opts) do
+  defp project_row(connection, _request, fields, definitions, projection, schema, opts) do
     suffix = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     table = Adapter.quote_identifier("selecto_rule_candidate_" <> suffix)
     savepoint = "selecto_rule_projection_" <> suffix
@@ -160,16 +159,20 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
                    [],
                    opts
                  ),
-               binds = Enum.map_join(1..length(params), ",", &"$#{&1}"),
                {:ok, _} <-
                  Adapter.execute(
                    connection,
-                   "INSERT INTO " <> table <> " VALUES(" <> binds <> ")",
-                   params,
+                   "INSERT INTO " <> table <> " " <> projection.text,
+                   projection.params,
                    opts
                  ),
                {:ok, %{rows: [row]}} <-
-                 Adapter.execute(connection, "SELECT * FROM " <> table, [], opts) do
+                 Adapter.execute(
+                   connection,
+                   "SELECT " <> readback(fields, schema) <> " FROM " <> table,
+                   [],
+                   opts
+                 ) do
             {:ok,
              %RecordState{
                values: Map.new(Enum.zip(fields, row)),
@@ -193,6 +196,17 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
     else
       _ -> pending()
     end
+  end
+
+  defp readback(fields, schema) do
+    Enum.map_join(fields, ", ", fn field ->
+      quoted = Adapter.quote_identifier(field)
+      # Postgrex decodes UUIDs as 16 bytes; rules consume their canonical text.
+      case Map.fetch!(schema, field) do
+        ["uuid" | _] -> "CAST(" <> quoted <> " AS pg_catalog.text) AS " <> quoted
+        _ -> quoted
+      end
+    end)
   end
 
   defp pending,

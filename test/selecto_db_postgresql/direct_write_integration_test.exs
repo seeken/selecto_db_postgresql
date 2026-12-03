@@ -364,6 +364,189 @@ defmodule SelectoDBPostgreSQL.DirectWriteIntegrationTest do
     assert [[9, 3]] = sql(c, "SELECT a,b FROM dw_rules")
   end
 
+  test "required text rules see fixed-character field and coalesce assignment semantics", %{
+    connection: c,
+    runtime: runtime
+  } do
+    sql(
+      c,
+      "CREATE TEMP TABLE dw_char(id integer PRIMARY KEY, src character(4) COLLATE \"C\", dst text)"
+    )
+
+    sql(c, "INSERT INTO dw_char VALUES(1,'x','safe')")
+
+    declared = domain("dw_char", %{"src" => "string", "dst" => "string"})
+    ruled = required_rule(declared, "dst", %{"op" => "text.length", "min" => 4})
+    {:ok, ruled} = DirectWrite.import_domain(ruled)
+    {:ok, plain} = DirectWrite.import_domain(declared)
+
+    for value <- [Mutation.field("src"), Mutation.coalesce([Mutation.field("src"), "long"])] do
+      assert {:error, %{details: %{code: :data_rule_failed}}} =
+               update(ruled, runtime, %{"dst" => value})
+
+      assert [["x   ", "safe", 4]] = sql(c, "SELECT src,dst,length(dst) FROM dw_char")
+      assert {:ok, _} = update(plain, runtime, %{"dst" => value})
+      assert [["x", 1]] = sql(c, "SELECT dst,length(dst) FROM dw_char")
+      sql(c, "UPDATE dw_char SET dst = 'safe'")
+    end
+
+    assert {:error, %{details: %{code: :data_rule_failed}}} =
+             update(ruled, runtime, %{"dst" => "x"})
+
+    # The same expression succeeds when its actual assigned value passes.
+    sql(c, "UPDATE dw_char SET src = 'long'")
+    assert {:ok, _} = update(ruled, runtime, %{"dst" => Mutation.field("src")})
+    assert [["long", 4]] = sql(c, "SELECT dst,length(dst) FROM dw_char")
+    assert_no_scratch(c)
+  end
+
+  test "an unrelated required rule preserves ISO date and timestamp writes", %{
+    connection: c,
+    runtime: runtime
+  } do
+    sql(
+      c,
+      "CREATE TEMP TABLE dw_temporal(id integer PRIMARY KEY, a integer, day date, occurred_at timestamp with time zone, local_at timestamp without time zone)"
+    )
+
+    for {field, type, value, expected} <- [
+          {"day", "date", "2026-12-03", ~D[2026-12-03]},
+          {"occurred_at", "utc_datetime", "2026-12-03T12:00:00Z",
+           ~U[2026-12-03 12:00:00.000000Z]},
+          {"local_at", "naive_datetime", "2026-12-03T12:00:00", ~N[2026-12-03 12:00:00.000000]}
+        ] do
+      declared = domain("dw_temporal", %{"a" => "integer", field => type})
+      {:ok, plain} = DirectWrite.import_domain(declared)
+      {:ok, ruled} = DirectWrite.import_domain(positive_rule(declared))
+
+      for domain <- [plain, ruled] do
+        assert {:ok, _} = insert(domain, runtime, %{"id" => 1, "a" => 1, field => value})
+        assert [[1, ^expected]] = sql(c, "SELECT a,#{field} FROM dw_temporal")
+        sql(c, "DELETE FROM dw_temporal")
+      end
+
+      assert {:error, %{details: %{code: :data_rule_failed}}} =
+               insert(ruled, runtime, %{"id" => 1, "a" => -1, field => value})
+
+      assert [[0]] = sql(c, "SELECT count(*) FROM dw_temporal")
+      assert {:ok, _} = insert(ruled, runtime, %{"id" => 1, "a" => 1, field => value})
+      assert {:ok, _} = update(ruled, runtime, %{"a" => 2})
+      assert [[2, ^expected]] = sql(c, "SELECT a,#{field} FROM dw_temporal")
+      sql(c, "DELETE FROM dw_temporal")
+      assert_no_scratch(c)
+    end
+  end
+
+  test "temporal projection failures roll back the scratch row and leave the transaction usable",
+       %{
+         connection: c
+       } do
+    sql(c, "CREATE TEMP TABLE dw_temporal(id integer PRIMARY KEY, day date, name varchar(3))")
+
+    request = %RuleCandidateRequest{
+      operation: :insert,
+      relation: "dw_temporal",
+      values: %{"day" => "2026-12-03", "name" => "longer"},
+      field_types: %{"day" => "date", "name" => "string"}
+    }
+
+    assert {:ok, :ok} =
+             Postgrex.transaction(c, fn tx ->
+               assert {:error, %{details: %{code: :required_data_rule_pending}}} =
+                        RuleCandidate.project(tx, request, [])
+
+               assert [[1]] = sql(tx, "SELECT 1")
+               assert_no_scratch(tx)
+
+               assert {:ok, %{values: %{"day" => ~D[2026-12-03], "name" => "ok"}}} =
+                        RuleCandidate.project(
+                          tx,
+                          %{request | values: %{"day" => "2026-12-03", "name" => "ok"}},
+                          []
+                        )
+
+               assert_no_scratch(tx)
+               :ok
+             end)
+
+    assert [[0]] = sql(c, "SELECT count(*) FROM dw_temporal")
+  end
+
+  test "UUID candidates support unrelated rules for submitted and protected prior values", %{
+    connection: c,
+    runtime: runtime
+  } do
+    sql(c, "CREATE TEMP TABLE dw_uuid(id integer PRIMARY KEY, a integer, token uuid)")
+    token = "ABCDEF00-1234-5678-ABCD-000000000001"
+    canonical = String.downcase(token)
+
+    {:ok, declared} =
+      domain("dw_uuid", %{"a" => "integer", "token" => "uuid"})
+      |> positive_rule()
+      |> DirectWrite.import_domain()
+
+    assert {:ok, _} = insert(declared, runtime, %{"id" => 1, "a" => 1, "token" => token})
+    assert [[1, ^canonical]] = sql(c, "SELECT a,token::text FROM dw_uuid")
+    assert {:ok, _} = update(declared, runtime, %{"a" => 2})
+    assert [[2, ^canonical]] = sql(c, "SELECT a,token::text FROM dw_uuid")
+
+    assert {:error, %{details: %{code: :data_rule_failed}}} =
+             update(declared, runtime, %{"a" => -1})
+
+    assert [[2, ^canonical]] = sql(c, "SELECT a,token::text FROM dw_uuid")
+    assert_no_scratch(c)
+  end
+
+  test "UUID-consuming candidate rules receive canonical UUID text", %{
+    connection: c,
+    runtime: runtime
+  } do
+    sql(c, "CREATE TEMP TABLE dw_uuid(id integer PRIMARY KEY, a integer, token uuid)")
+    canonical = "abcdef00-1234-5678-abcd-000000000001"
+
+    {:ok, declared} =
+      domain("dw_uuid", %{"a" => "integer", "token" => "uuid"})
+      |> required_rule("token", %{"op" => "value.eq", "value" => canonical})
+      |> DirectWrite.import_domain()
+
+    assert {:ok, _} =
+             insert(declared, runtime, %{"id" => 1, "a" => 1, "token" => String.upcase(canonical)})
+
+    assert {:ok, _} = update(declared, runtime, %{"a" => 2})
+
+    assert {:error, %{details: %{code: :data_rule_failed}}} =
+             update(declared, runtime, %{"token" => "abcdef00-1234-5678-abcd-000000000002"})
+
+    assert [[2, ^canonical]] = sql(c, "SELECT a,token::text FROM dw_uuid")
+    assert_no_scratch(c)
+  end
+
+  test "UUID null and coalesce mutations work with and without candidate rules", %{
+    connection: c,
+    runtime: runtime
+  } do
+    sql(c, "CREATE TEMP TABLE dw_uuid(id integer PRIMARY KEY, a integer, token uuid)")
+    first = "abcdef00-1234-5678-abcd-000000000001"
+    fallback = "abcdef00-1234-5678-abcd-000000000002"
+    declared = domain("dw_uuid", %{"a" => "integer", "token" => "uuid"})
+
+    for domain <- [declared, positive_rule(declared)] do
+      {:ok, domain} = DirectWrite.import_domain(domain)
+      assert {:ok, _} = insert(domain, runtime, %{"id" => 1, "a" => 1, "token" => first})
+      expression = Mutation.coalesce([Mutation.field("token"), String.upcase(fallback)])
+      assert {:ok, _} = update(domain, runtime, %{"token" => expression})
+      assert [[^first]] = sql(c, "SELECT token::text FROM dw_uuid")
+      assert {:ok, _} = update(domain, runtime, %{"token" => Mutation.null(:uuid)})
+      assert [[nil]] = sql(c, "SELECT token FROM dw_uuid")
+      assert {:ok, _} = update(domain, runtime, %{"token" => expression})
+      assert [[^fallback]] = sql(c, "SELECT token::text FROM dw_uuid")
+      assert {:ok, _} = update(domain, runtime, %{"token" => Mutation.field("token")})
+      assert [[^fallback]] = sql(c, "SELECT token::text FROM dw_uuid")
+      sql(c, "DELETE FROM dw_uuid")
+      assert_no_scratch(c)
+    end
+  end
+
   test "mutation compiler rejects raw SQL, unknown fields and oversized trees" do
     for ast <- [
           {:unsafe_sql, "1; DROP TABLE t", :integer},
@@ -399,6 +582,46 @@ defmodule SelectoDBPostgreSQL.DirectWriteIntegrationTest do
     assert {:ok, %{text: text, params: [2, 1]}} = WriteCompiler.compile(command, [])
     assert text =~ "$1"
     assert text =~ "$2"
+  end
+
+  defp required_rule(domain, field, test) do
+    Map.put(domain, "rules", %{
+      "schema" => "selecto.data_rules.v1",
+      "definitions" => %{"required" => %{"version" => 1, "test" => test}},
+      "normalizers" => %{},
+      "bindings" => %{
+        "required" => %{
+          "subject" => %{"scope" => "candidate", "path" => [field]},
+          "rule" => %{"id" => "required", "version" => 1}
+        }
+      }
+    })
+  end
+
+  defp positive_rule(domain),
+    do: required_rule(domain, "a", %{"op" => "number.gt", "bound" => "0"})
+
+  defp insert(domain, runtime, values) do
+    domain
+    |> SelectoUpdato.new()
+    |> SelectoUpdato.insert(values)
+    |> SelectoUpdato.execute(runtime)
+  end
+
+  defp update(domain, runtime, values) do
+    domain
+    |> SelectoUpdato.new()
+    |> SelectoUpdato.filter({"id", 1})
+    |> SelectoUpdato.update(values)
+    |> SelectoUpdato.execute(runtime)
+  end
+
+  defp assert_no_scratch(c) do
+    assert [[0]] =
+             sql(
+               c,
+               "SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = pg_my_temp_schema() AND relname LIKE 'selecto_rule_candidate_%'"
+             )
   end
 
   defp domain(table, types, relationships \\ %{}) do

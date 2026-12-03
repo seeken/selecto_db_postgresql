@@ -4,6 +4,10 @@ CHANGES
 V 0.6.0 (unreleased alpha migration)
 ----------------------------------
 
+- Preserve physical source types, typmods and collations through mutation candidate
+  assignment, including fixed-character to text coercion. Share ISO temporal and
+  UUID parameter encoding with ordinary writes; expose canonical UUID text to
+  candidate rules and support UUID null, field and coalesce mutations.
 - Add catalog-backed creation graph inference, native stored rule candidates,
   and parameterized bounded mutation expressions for governed direct writes.
   Preserve native table and column evidence for graph constraint failures.

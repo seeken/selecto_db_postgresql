@@ -412,9 +412,12 @@ again. This inference grants inserts only, without granting update or cleanup.
 
 Governed writes support bounded mutation trees for arithmetic, field references,
 typed nulls and coalesce. Operands use numbered parameters, and simultaneous
-assignments read the prior row. Native rule candidates use the column's storage
-type, precision and collation in a temporary projection rolled back to a
-savepoint. Required rules depending on unknown defaults, identities or generated
+assignments read the prior row. Native rule candidates reconstruct protected
+sources with their physical types, typmods and collations, then evaluate and
+assign expressions in one temporary projection rolled back to a savepoint.
+ISO date and timestamp inputs use the ordinary write parameter conversion.
+UUID candidates expose canonical text to rules; UUID null, field-reference and
+coalesce expressions convert consistently between native storage and text. Required rules depending on unknown defaults, identities or generated
 values fail closed before business DML. These capabilities do not provide a
 protected upsert-rule strategy.
 

@@ -369,7 +369,19 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
-  defp compile_field_value(field, {:literal, value}, opts, offset) when is_binary(value) do
+  @doc false
+  def compile_field_value(field, {:mutation, _} = value, opts, offset) do
+    type = Map.get(Keyword.get(opts, :mutation_field_types, %{}), to_string(field))
+    uuid? = type in [:uuid, "uuid"] or uuid_column?(field, opts)
+
+    with {:ok, compiled} <- compile_value(value, opts, offset) do
+      if uuid?,
+        do: {:ok, %{compiled | text: "CAST(" <> compiled.text <> " AS pg_catalog.uuid)"}},
+        else: {:ok, compiled}
+    end
+  end
+
+  def compile_field_value(field, {:literal, value}, opts, offset) when is_binary(value) do
     cond do
       Keyword.get(opts, :describe_write_parameters, false) ->
         with {:ok, compiled} <- compile_text_value(field, value, opts, offset) do
@@ -385,7 +397,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
-  defp compile_field_value(_field, value, opts, offset), do: compile_value(value, opts, offset)
+  def compile_field_value(_field, value, opts, offset), do: compile_value(value, opts, offset)
 
   defp mark_write_parameter(field, value, opts) when is_binary(value) do
     %SelectoDBPostgreSQL.WriteParameter{

@@ -12,36 +12,33 @@ defmodule SelectoDBPostgreSQL.Mutation do
       else: invalid()
   end
 
-  # Use the same expression compiler as DML. Root references resolve against
-  # bound protected prior values, so simultaneous assignments read the old row.
-  def resolve(connection, request, opts) do
-    if Enum.any?(request.values, fn {_field, value} -> match?({:mutation, _}, value) end) do
-      source = Map.get(request.context, :selecto_mutation_source, %{})
-      types = Map.new(request.field_types, fn {field, type} -> {to_string(field), type} end)
-      source = Map.new(source, fn {field, value} -> {to_string(field), value} end)
+  # Evaluate and assign in one SQL statement: decoding an intermediate char(n)
+  # result would lose its native cast semantics before the destination sees it.
+  def select(request, schema) do
+    types = Map.new(request.field_types, fn {field, type} -> {to_string(field), type} end)
+    source = Map.get(request.context, :selecto_mutation_source, %{})
+    uuid_columns = for {field, ["uuid" | _]} <- schema, do: field
 
-      compile_opts = [mutation_field_types: types, predicate_relation_alias: "mutation_source"]
+    opts = [
+      write_field_types: types,
+      mutation_field_types: types,
+      uuid_columns: uuid_columns,
+      predicate_relation_alias: "mutation_source"
+    ]
 
-      with true <- is_map(source),
-           {:ok, projections, params} <- values(request.values, compile_opts),
-           {:ok, columns, source_params} <- source_columns(source, types, length(params)),
-           sql =
-             "SELECT " <>
-               Enum.join(projections, ", ") <>
-               " FROM (SELECT " <> Enum.join(columns, ", ") <> ") AS mutation_source",
-           {:ok, %{rows: [row]}} <-
-             Adapter.execute(connection, sql, params ++ source_params, opts) do
-        fields =
-          request.values
-          |> Enum.sort_by(fn {field, _} -> to_string(field) end)
-          |> Enum.map(fn {field, _} -> to_string(field) end)
-
-        {:ok, %{request | values: Map.new(Enum.zip(fields, row))}}
-      else
-        _ -> invalid()
-      end
+    with true <- is_map(source),
+         {:ok, projections, params} <- values(request.values, opts),
+         {:ok, columns, source_params} <- source_columns(source, schema, opts, length(params)) do
+      {:ok,
+       %{
+         text:
+           "SELECT " <>
+             Enum.join(projections, ", ") <>
+             " FROM (SELECT " <> Enum.join(columns, ", ") <> ") AS mutation_source",
+         params: params ++ source_params
+       }}
     else
-      {:ok, request}
+      _ -> invalid()
     end
   end
 
@@ -49,40 +46,35 @@ defmodule SelectoDBPostgreSQL.Mutation do
     values
     |> Enum.sort_by(fn {field, _} -> to_string(field) end)
     |> Enum.reduce_while({:ok, [], []}, fn {field, value}, {:ok, texts, params} ->
-      compiled =
-        case value do
-          {:mutation, _} ->
-            WriteCompiler.compile_value(value, opts, length(params))
+      value = if match?({:mutation, _}, value), do: value, else: {:literal, value}
 
-          _ ->
-            typed_parameter(
-              value,
-              Map.get(opts[:mutation_field_types], to_string(field)),
-              length(params)
-            )
-        end
-
-      case compiled do
+      case WriteCompiler.compile_field_value(field, value, opts, length(params)) do
         {:ok, compiled} -> {:cont, {:ok, texts ++ [compiled.text], params ++ compiled.params}}
         error -> {:halt, error}
       end
     end)
   end
 
-  defp source_columns(source, types, offset) do
-    Enum.reduce_while(Enum.sort(source), {:ok, [], []}, fn {field, value}, {:ok, texts, params} ->
-      case storage_type(Map.get(types, field)) do
-        nil ->
-          {:halt, invalid()}
+  defp source_columns(source, schema, opts, offset) do
+    source
+    |> Enum.sort_by(fn {field, _} -> to_string(field) end)
+    |> Enum.reduce_while({:ok, [], []}, fn {field, value}, {:ok, texts, params} ->
+      field = to_string(field)
 
-        _type ->
-          {:ok, compiled} =
-            typed_parameter(value, Map.get(types, field), offset + length(params))
-
-          text =
-            compiled.text <> " AS " <> Adapter.quote_identifier(field)
-
-          {:cont, {:ok, texts ++ [text], params ++ compiled.params}}
+      with [type, _default, _identity, false, "b", collation] <- Map.get(schema, field),
+           {:ok, compiled} <-
+             WriteCompiler.compile_field_value(
+               field,
+               {:literal, value},
+               opts,
+               offset + length(params)
+             ) do
+        text = "CAST(" <> compiled.text <> " AS " <> type <> ")"
+        text = if collation, do: text <> " COLLATE " <> collation, else: text
+        text = text <> " AS " <> Adapter.quote_identifier(field)
+        {:cont, {:ok, texts ++ [text], params ++ compiled.params}}
+      else
+        _ -> {:halt, invalid()}
       end
     end)
     |> case do
@@ -100,7 +92,14 @@ defmodule SelectoDBPostgreSQL.Mutation do
 
     if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, field) and
          storage_type(Map.get(types, field)) == storage_type(type) do
-      WriteCompiler.compile_value({:field, field}, opts)
+      with {:ok, compiled} <- WriteCompiler.compile_value({:field, field}, opts) do
+        # The portable mutation contract classifies UUID as string. Convert
+        # native UUID sources to canonical text before combining string operands;
+        # the assignment compiler converts the result back for UUID targets.
+        if Map.get(types, field) in [:uuid, "uuid"],
+          do: {:ok, %{compiled | text: "CAST(" <> compiled.text <> " AS pg_catalog.text)"}},
+          else: {:ok, compiled}
+      end
     else
       invalid()
     end
