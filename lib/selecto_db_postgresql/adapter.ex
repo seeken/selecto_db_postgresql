@@ -2205,7 +2205,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp execute_graph_node(connection, node, server_major, opts) do
     if GraphCompiler.merge_eligible?(node, server_major) do
-      with {:ok, statement} <- GraphCompiler.compile_merge(node, opts),
+      with {:ok, merge_opts} <- merge_options(connection, node, opts),
+           {:ok, statement} <- GraphCompiler.compile_merge(node, merge_opts),
            {:ok, query_result} <-
              execute_statement(connection, statement.text, statement.params, opts),
            {:ok, {results, affected_rows}} <- GraphCompiler.merge_results(node, query_result) do
@@ -2216,6 +2217,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
       end
     else
       execute_graph_node_fallback(connection, node, opts)
+    end
+  end
+
+  defp merge_options(connection, node, opts) do
+    with {:ok, facts} <- write_facts(connection, hd(node.rows).command, opts) do
+      if Enum.all?(node.identity_fields, &Map.has_key?(facts.column_types, to_string(&1))) do
+        {:ok, Keyword.put(opts, :merge_identity_types, facts.column_types)}
+      else
+        {:error,
+         Error.new(:invalid_graph, "MERGE identity columns are missing from the relation")}
+      end
     end
   end
 
@@ -2323,7 +2335,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # transaction's isolation level (a guarded write needs READ COMMITTED) and
   # the written relation's uuid columns
   # (a domain over uuid included), whose text values bind as the driver
-  # encodes a uuid. The relation resolves as the write names it.
+  # encodes a uuid. MERGE also needs the resolved base types for identity
+  # comparisons: portable :string alone loses citext equality. Omit typmods
+  # and domain constraints so comparing cannot truncate values or reject a
+  # missing generated identity. The relation resolves as the write names it.
   @write_facts_sql """
   WITH RECURSIVE walk (attname, typid, depth) AS (
     SELECT a.attname::pg_catalog.text, a.atttypid, 0
@@ -2339,7 +2354,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
          pg_catalog.current_setting('transaction_isolation') AS selecto_guard_isolation,
          ARRAY(SELECT w.attname FROM walk w
                WHERE w.typid OPERATOR(pg_catalog.=) CAST('pg_catalog.uuid' AS pg_catalog.regtype))
-           AS selecto_guard_uuid_columns
+           AS selecto_guard_uuid_columns,
+         ARRAY(SELECT ARRAY[w.attname, pg_catalog.format_type(w.typid, NULL)]
+               FROM walk w JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) w.typid
+               WHERE t.typtype OPERATOR(pg_catalog.<>) 'd') AS selecto_guard_column_types
   """
 
   defp write_facts(connection, %Command{relation: relation}, opts) do
@@ -2349,10 +2367,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
            [quote_relation(relation)],
            Keyword.take(opts, [:timeout, :log])
          ) do
-      {:ok, %{rows: [["UTF8", isolation, uuid_columns]]}} when is_binary(isolation) ->
-        {:ok, %{isolation: isolation, uuid_columns: List.wrap(uuid_columns)}}
+      {:ok, %{rows: [["UTF8", isolation, uuid_columns, column_types]]}}
+      when is_binary(isolation) ->
+        {:ok,
+         %{
+           isolation: isolation,
+           uuid_columns: List.wrap(uuid_columns),
+           column_types: Map.new(column_types, fn [name, type] -> {name, type} end)
+         }}
 
-      {:ok, %{rows: [[encoding, _isolation, _uuid_columns]]}} when is_binary(encoding) ->
+      {:ok, %{rows: [[encoding, _isolation, _uuid_columns, _column_types]]}}
+      when is_binary(encoding) ->
         {:error,
          Error.new(
            :query_enforcement,

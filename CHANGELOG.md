@@ -36,7 +36,9 @@ Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-
 
 ### Added and changed
 
-- User-data comparisons and casts use plain SQL, preserving native extension-type equality in foreign-key guards, MERGE and candidate lookups.
+- Foreign-key guards and candidate lookups use plain SQL equality. MERGE identity
+  comparisons also cast the source identity to the target column's catalog base
+  type, preserving citext equality when its portable field type is `:string`.
 
 - Database context for row-level security: a bound role and settings applied
   transaction-locally, first-use role admission, tenant binding and verification

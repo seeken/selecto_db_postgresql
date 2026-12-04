@@ -1,7 +1,8 @@
 defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
   use ExUnit.Case, async: false
 
-  alias Selecto.Write.{CandidateRequest, CandidateState, Command}
+  alias Selecto.Write.{CandidateRequest, CandidateState, Command, Graph}
+  alias Selecto.Write.Graph.{Node, Row}
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
 
@@ -127,5 +128,95 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
                {:ok, parent, %{}}
              end)
+  end
+
+  test "sync MERGE matches citext identities before update, insert and missing-row cleanup", %{
+    connection: c
+  } do
+    {:ok, major} = Adapter.server_version_major(c)
+
+    assert {:ok, _} =
+             Adapter.execute(
+               c,
+               "INSERT INTO plain_parents VALUES ('Stale', 'Tenant', 'remove')",
+               [],
+               []
+             )
+
+    ownership = {:eq, {:field, :tenant}, {:literal, "TENANT"}}
+
+    {:ok, update} =
+      Command.new(%{
+        operation: :update,
+        relation: "pg_temp.plain_parents",
+        assignments: [%{field: :note, value: {:literal, "after"}}],
+        predicate: {:and, [ownership, {:eq, {:field, :code}, {:literal, "PARENT"}}]},
+        returning: [:code, :note],
+        expected_cardinality: {:exactly, 1}
+      })
+
+    {:ok, insert} =
+      Command.new(%{
+        operation: :insert,
+        relation: "pg_temp.plain_parents",
+        assignments: [
+          %{field: :code, value: {:literal, "New"}},
+          %{field: :tenant, value: {:literal, "TENANT"}},
+          %{field: :note, value: {:literal, "inserted"}}
+        ],
+        returning: [:code, :note],
+        expected_cardinality: {:exactly, 1}
+      })
+
+    node = %Node{
+      id: "parents",
+      path: [],
+      relation: "pg_temp.plain_parents",
+      strategy: :sync,
+      identity_fields: [:code],
+      field_types: %{code: :string, tenant: :string, note: :string},
+      sync_predicate: ownership,
+      delete_missing?: true,
+      rows: [
+        %Row{id: "0", path: [0], command: update, metadata: %{identity: %{code: "PARENT"}}},
+        %Row{id: "1", path: [1], command: insert, metadata: %{identity: %{code: "New"}}}
+      ]
+    }
+
+    {:ok, graph} = Graph.new([node], {"parents", "0"})
+    assert {:ok, result} = Adapter.execute_write_unsafe(c, graph)
+
+    assert result.metadata.node_strategies["parents"] ==
+             if(major >= 17, do: :merge, else: :ordered_fallback)
+
+    assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
+             Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
+
+    # An insert carrying an existing identity must match rather than taking
+    # the NOT MATCHED branch and raising a duplicate-key error. With no
+    # update clause, MERGE reports the unapplied source row as a mismatch.
+    insert = %{
+      insert
+      | assignments: [
+          %{field: :code, value: {:literal, "PARENT"}},
+          %{field: :tenant, value: {:literal, "TENANT"}},
+          %{field: :note, value: {:literal, "duplicate"}}
+        ]
+    }
+
+    node = %{
+      node
+      | delete_missing?: false,
+        rows: [
+          %Row{id: "0", path: [0], command: insert, metadata: %{identity: %{code: "PARENT"}}}
+        ]
+    }
+
+    {:ok, graph} = Graph.new([node], {"parents", "0"})
+    expected_error = if major >= 17, do: :cardinality_mismatch, else: :native_constraint_violation
+    assert {:error, %{type: ^expected_error}} = Adapter.execute_write_unsafe(c, graph)
+
+    assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
+             Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
   end
 end

@@ -87,7 +87,17 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
          {:ok, returning_fields} <- returning_fields(node.rows) do
       on =
         Enum.map_join(identity_fields, " AND ", fn field ->
-          "target.#{quote_identifier(field)} = source.#{quote_identifier(field)}"
+          source = "source.#{quote_identifier(field)}"
+
+          # Types come only from the executing connection's catalog walk.
+          # A connection-free preview retains its portable source types.
+          source =
+            case Keyword.get(opts, :merge_identity_types, %{}) do
+              %{^field => type} -> "CAST(#{source} AS #{type})"
+              _ -> source
+            end
+
+          "target.#{quote_identifier(field)} = #{source}"
         end)
 
       clauses =
@@ -113,7 +123,9 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
            "MERGE INTO #{quote_relation(node.relation)} AS target " <>
              "USING (VALUES #{source.text}) AS source (#{Enum.map_join(columns, ", ", &quote_identifier/1)}) " <>
              "ON #{on} #{Enum.join(clauses, " ")} RETURNING #{Enum.join(returning, ", ")}",
-         params: source.params ++ ownership.params,
+         params:
+           source.params ++
+             if(update_rows != [] or node.delete_missing?, do: ownership.params, else: []),
          metadata: %{
            strategy: :merge,
            node_id: node.id,
