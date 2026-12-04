@@ -4,6 +4,9 @@ CHANGES
 V 0.6.0 (unreleased alpha migration)
 ----------------------------------
 
+- Bind the search text of `text_search_rank/3` without a configuration as a
+  parameter instead of inlining it as an escaped literal, as the configuration
+  form and text-search filters already do.
 - Preserve physical source types, typmods and collations through mutation candidate
   assignment, including fixed-character to text coercion. Share ISO temporal and
   UUID parameter encoding with ordinary writes; expose canonical UUID text to

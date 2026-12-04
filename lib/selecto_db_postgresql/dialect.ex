@@ -1522,7 +1522,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
       {:ok,
        {:field,
         {:func, :ts_rank,
-         [to_string(field_ref), {:func, query_function, [{:literal, rank.query}]}]}, rank.alias}}
+         [to_string(field_ref), {:func, query_function, [{:param, rank.query}]}]}, rank.alias}}
     end
   end
 
