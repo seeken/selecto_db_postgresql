@@ -9,6 +9,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   `execute_prepared_write_unsafe/3` skip that check and exist for trusted
   tooling and adapter tests only.
 
+  Attached tenant prefixes qualify physical read relations as separately quoted
+  schema and table identifiers; CTE/VALUES names remain local. The core refuses
+  prefix-bearing portable writes, retargets and host SQL fragments, matching the
+  Perl contract. Raw `execute/4` and `stream/4` reject any `prefix:` option: raw
+  text has no Selecto relation context. Prefix routing never changes search_path.
+
   ## Reads
 
   A read Selecto generated runs as one statement on an idle connection: no
@@ -446,6 +452,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp raw_context_options(opts) do
+    if Keyword.has_key?(opts, :prefix) do
+      Selecto.Tenant.Prefix.error(
+        :unsupported_feature,
+        "raw adapter SQL cannot apply a tenant prefix"
+      )
+    else
+      context_options(opts)
+    end
+  end
+
+  defp context_options(opts) do
     if opts[:selecto_db_context] do
       {:ok, Keyword.delete(opts, :db_context)}
     else
@@ -480,6 +497,20 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @doc false
+  @impl true
+  def qualify_tenant_prefix(selecto, sql) do
+    with {:ok, relations} <- DeclaredSchema.relations(selecto) do
+      case DeclaredSchema.qualify(sql, relations) do
+        {:ok, qualified} -> {:ok, qualified}
+        {:error, %Error{} = error} -> {:error, read_refusal(error)}
+      end
+    else
+      {:error, %Error{} = error} -> {:error, read_refusal(error)}
+      {:error, %Selecto.Error{}} = error -> error
+    end
+  end
+
+  @doc false
   # Before a read compiles (Selecto.Executor.prepare_read/1): the schemas its
   # domains declare for its relations (SelectoDBPostgreSQL.DeclaredSchema).
   # Nothing is read from the database.
@@ -494,6 +525,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
       {:error, %Error{} = error} ->
         {:error, read_refusal(error)}
+
+      {:error, %Selecto.Error{}} = error ->
+        error
     end
   end
 

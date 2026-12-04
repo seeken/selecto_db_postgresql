@@ -26,7 +26,11 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
   and not in another, refuses (`relation_ambiguous`).
   """
   def relations(selecto) do
-    if declares_schema?(selecto), do: declared_relations(selecto), else: {:ok, %{}}
+    prefix = Selecto.Tenant.Prefix.attached(selecto)
+
+    if prefix || declares_schema?(selecto),
+      do: declared_relations(selecto, prefix),
+      else: {:ok, %{}}
   end
 
   # A statement none of whose queries declares a schema, for its root or for
@@ -40,8 +44,8 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
     end)
   end
 
-  defp declared_relations(selecto) do
-    with {:ok, requests} <- requests(selecto) do
+  defp declared_relations(selecto, prefix) do
+    with {:ok, requests} <- requests(selecto, prefix) do
       requests
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
       |> Enum.reduce_while({:ok, %{}}, fn {table, schemas}, {:ok, acc} ->
@@ -57,21 +61,43 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
 
   defp collect_declared_schema(table, _two, _acc), do: {:halt, two_schemas([table])}
 
-  defp requests(selecto) do
+  defp requests(selecto, prefix) do
     selecto
     |> Selecto.Executor.read_scopes()
     |> Enum.reduce_while({:ok, []}, fn scope, {:ok, acc} ->
-      case query_requests(scope) do
+      case query_requests(scope, prefix) do
         {:ok, requests} -> {:cont, {:ok, acc ++ requests}}
         {:error, _} = error -> {:halt, error}
       end
     end)
   end
 
-  defp query_requests(%{query: query, roots: roots} = scope) do
+  defp query_requests(%{query: query, roots: roots} = scope, prefix) do
     root = Enum.find_value(roots, &root_schema/1)
     declared = Relations.schemas(query)
 
+    attached = Selecto.Tenant.Prefix.attached(query)
+    schemas = Enum.map(roots, &root_schema/1) ++ Map.values(declared)
+
+    cond do
+      prefix && ((attached && attached != prefix) || Enum.any?(schemas, &(&1 && &1 != prefix))) ->
+        Selecto.Tenant.Prefix.error(
+          :tenant_prefix_mismatch,
+          "declared relation schema conflicts with attached tenant prefix"
+        )
+
+      prefix && Enum.any?(Selecto.Executor.scope_relations(scope), &String.contains?(&1, ".")) ->
+        Selecto.Tenant.Prefix.error(
+          :unsupported_feature,
+          "tenant prefix cannot route a prequalified relation name"
+        )
+
+      true ->
+        query_requests_in_schema(scope, declared, root, prefix)
+    end
+  end
+
+  defp query_requests_in_schema(scope, declared, root, prefix) do
     case Enum.find(declared, &match?({_table, :conflict}, &1)) do
       {table, :conflict} ->
         two_schemas([table])
@@ -81,7 +107,8 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
         |> Selecto.Executor.scope_relations()
         |> Enum.uniq()
         |> Enum.map(fn table ->
-          {table, declared[table] || if(String.contains?(table, "."), do: nil, else: root)}
+          {table,
+           prefix || declared[table] || if(String.contains?(table, "."), do: nil, else: root)}
         end)
         |> then(&{:ok, &1})
     end
