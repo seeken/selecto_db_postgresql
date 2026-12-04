@@ -3,6 +3,10 @@
 V 0.6.0 - 2026-12-14
 ----------
 
+- Checked-out `stream/4` supports admitted reads with or without a database context.
+  It preserves read classification, UTF8 admission, local deadlines and transaction
+  ownership; the read-clock producer can sample and consume on the same checkout.
+
 Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-0.6.md.
 
 ### Breaking changes — upgrading from 0.4.x

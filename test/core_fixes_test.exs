@@ -128,7 +128,7 @@ defmodule SelectoDBPostgreSQL.CoreFixesTest do
     end
   end
 
-  test "unknown session timezone refuses cleanly", %{conn: conn} do
+  test "non-IANA session timezone uses the UTC fallback", %{conn: conn} do
     sql!(conn, "SET TIME ZONE '<+03>-03'")
     sql!(conn, "CREATE TEMP TABLE fix_events(id INTEGER, at TIMESTAMPTZ)")
 
@@ -137,8 +137,9 @@ defmodule SelectoDBPostgreSQL.CoreFixesTest do
       |> Selecto.select(["id"])
       |> Selecto.filter([Selecto.Expr.on("at", "2026-03-15")])
 
-    assert {:error, %{details: %{code: :invalid_query}}} =
-             Selecto.execute(q, analyze_complexity: false)
+    assert {:ok, {[], _, _}} = Selecto.execute(q, analyze_complexity: false)
+    assert {:ok, prepared} = Selecto.ReadClock.prepare(q)
+    assert prepared.set.timezone == "UTC"
   end
 
   test "unbound shortcuts use database clock without build-time queries", %{conn: conn} do

@@ -98,6 +98,7 @@ defmodule SelectoDBPostgreSQL.ReadShapesIntegrationTest do
   defp read(c, table) do
     domain(table)
     |> Selecto.configure!(c, adapter: Adapter, validate: false)
+    |> Selecto.timezone("UTC")
     |> Selecto.with_tenant("t1")
     |> Selecto.select(["id"])
   end

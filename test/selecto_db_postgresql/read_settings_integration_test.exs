@@ -177,19 +177,23 @@ defmodule SelectoDBPostgreSQL.ReadSettingsIntegrationTest do
         joins: %{}
       }
 
+      # A checked-out handle belongs to this process: sampling and cursor can
+      # now safely join it, whereas an unowned pool transaction still refuses.
       assert {:ok, _} =
                Postgrex.transaction(c, fn t ->
-                 assert {:error, %Selecto.Error{details: %{reason: :stream_in_transaction}}} =
+                 assert {:ok, stream} =
                           domain
                           |> Selecto.configure!(t, adapter: Adapter, validate: false)
                           |> Selecto.select(["amname"])
                           |> Selecto.execute_stream()
+
+                 assert Enum.to_list(stream) != []
                end)
 
       assert {:ok, _} =
                Postgrex.transaction(c, fn t ->
-                 assert {:error, %Selecto.Error{details: %{reason: :stream_in_transaction}}} =
-                          Adapter.stream(t, "SELECT 1", [], selecto_read: true)
+                 assert {:ok, stream} = Adapter.stream(t, "SELECT 1", [], selecto_read: true)
+                 assert Enum.to_list(stream) == [{[1], ["?column?"]}]
                end)
     end
   end

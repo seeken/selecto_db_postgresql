@@ -478,3 +478,17 @@ RLS grants, tenant binding, privacy and measured wire costs.
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+### Checked-out streams and read clocks
+
+`stream/4` also accepts a checked-out Postgrex transaction handle without a database
+context. The caller opens and consumes that cursor in the owning process; the
+adapter joins the transaction and does not commit or roll it back. Read text
+classification, UTF8 admission, context verification and local deadline restoration
+still apply. `stream_scope/1` identifies these handles as `:caller`; pools can use a
+`:producer` scope so Core samples the session clock and consumes the cursor in one
+transaction. Core-owned streams retain the usual read-only policy for their cursor.
+
+An owned clock-stream scope refuses a pool already in an unowned transaction and
+rolls back on completion or halt. This preserves stream cleanup even when the
+host disables read-only reads. Caller-owned transactions retain caller ownership.

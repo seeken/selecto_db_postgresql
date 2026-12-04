@@ -109,6 +109,7 @@ defmodule SelectoDBPostgreSQL.WireTraceIsolationTest do
       joins: %{}
     }
     |> Selecto.configure!(connection, adapter: Adapter, validate: false)
+    |> Selecto.timezone("UTC")
     |> Selecto.select(["id"])
   end
 end

@@ -45,7 +45,8 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
     end)
 
     domain = domain(table, child)
-    q = Selecto.configure!(domain, c, adapter: Adapter)
+    # Cache assertions isolate prefix behavior from the separate sampled-clock transaction.
+    q = Selecto.configure!(domain, c, adapter: Adapter) |> Selecto.timezone("UTC")
 
     %{
       c: c,

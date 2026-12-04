@@ -2740,6 +2740,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @impl true
+  def stream_scope(%Selecto.Runtime.Context{connection: connection}), do: stream_scope(connection)
+  def stream_scope(%DBConnection{}), do: :caller
+  def stream_scope(_connection), do: :producer
+
+  @impl true
   def stream(%Selecto.Runtime.Context{connection: connection} = runtime, query, params, opts) do
     with {:ok, opts} <- Selecto.DBContext.prepare(%{runtime: runtime}, opts),
          do: stream(connection, query, params, Keyword.put(opts, :selecto_read, true))
@@ -2751,23 +2756,28 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp raw_stream(%DBConnection{} = connection, query, params, opts) do
-    context = Keyword.get(opts, :selecto_db_context)
+    if DBConnection.status(connection) == :transaction do
+      with {:ok, query, opts} <- classify_read(query, opts),
+           :ok <- host_hand_built(query, read_plan(opts)) do
+        guard = &guard_statement(connection, &1, &2)
+        plan = connection_plan(read_plan(opts), connection)
 
-    if context && DBConnection.status(connection) == :transaction do
-      with {:ok, query, _opts} <- classify_read(query, opts),
-           :ok <-
-             SelectoDBPostgreSQL.DBContext.admit(
-               &guard_statement(connection, &1, &2),
-               context,
-               false,
-               connection
-             ) do
-        rows =
-          connection
-          |> Postgrex.stream(query, params, max_rows: Keyword.get(opts, :max_rows, 500))
-          |> Stream.flat_map(fn result -> Enum.map(result.rows, &{&1, result.columns}) end)
+        # The read-clock producer owns this transaction. Preserve the ordinary
+        # stream's read-only policy, after sampling but before opening a cursor.
+        if opts[:selecto_read_stream] do
+          open_stream_read(connection, plan.kind != :generated or read_only?(query), opts)
+        end
 
-        {:ok, rows}
+        with {:ok, ms} <- remaining(plan),
+             {:ok, prior} <- open_host_read(guard, ms, plan) do
+          rows =
+            connection
+            |> Postgrex.stream(query, params, max_rows: Keyword.get(opts, :max_rows, 500))
+            |> Stream.flat_map(fn result -> Enum.map(result.rows, &{&1, result.columns}) end)
+            |> checked_cursor_stream(guard, prior)
+
+          {:ok, rows}
+        end
       end
     else
       {:error, stream_in_transaction()}
@@ -2786,6 +2796,55 @@ defmodule SelectoDBPostgreSQL.Adapter do
     else
       open_stream(connection, query, params, opts)
     end
+  end
+
+  # Pull one row at a time so driver failures are normalized separately from
+  # the host's reducer. Suspended continuations retain the same error boundary.
+  defp checked_cursor_stream(cursor, guard, prior) do
+    Stream.resource(
+      fn ->
+        next = fn command ->
+          Enumerable.reduce(cursor, command, fn row, _ -> {:suspend, row} end)
+        end
+
+        {make_ref(), next}
+      end,
+      fn {ref, next} ->
+        try do
+          case checked_cursor_call(fn -> next.({:cont, nil}) end) do
+            {:suspended, row, continuation} -> {[row], {ref, continuation}}
+            {_finished, _} -> {:halt, {ref, fn command -> {:halted, elem(command, 1)} end}}
+          end
+        catch
+          kind, reason ->
+            Process.put({__MODULE__, ref}, :failed)
+            :erlang.raise(kind, reason, __STACKTRACE__)
+        end
+      end,
+      fn {ref, next} ->
+        # An upstream resource already finalized when its pull raised. Closing
+        # that stale continuation again can mask the first SQLSTATE with 25P02.
+        unless Process.delete({__MODULE__, ref}) == :failed do
+          checked_cursor_call(fn -> next.({:halt, nil}) end)
+
+          case restore_deadline(guard, prior) do
+            :ok -> :ok
+            {:error, error} -> raise Selecto.Error.from_reason(error)
+          end
+        end
+      end
+    )
+  end
+
+  defp checked_cursor_call(fun) do
+    fun.()
+  rescue
+    error in Postgrex.Error ->
+      {:error, reason} = read_result({:error, error})
+      Selecto.Error.raise_stream_failure!(__MODULE__, reason)
+
+    error ->
+      Selecto.Error.raise_stream_failure!(__MODULE__, {:query_exception, error.__struct__, nil})
   end
 
   defp open_stream({:pool, pool_ref}, query, params, opts) do
@@ -2954,11 +3013,29 @@ defmodule SelectoDBPostgreSQL.Adapter do
     Selecto.Telemetry.span_for(
       [:selecto_db_postgresql, :telemetry, :transaction],
       %{adapter: :postgresql},
-      fn -> do_run_postgrex_transaction(connection, fun, opts) end
+      fn ->
+        ref = make_ref()
+
+        callback = fn tx ->
+          result = fun.(tx)
+
+          if opts[:read_clock_stream],
+            do: Postgrex.rollback(tx, {:read_clock_stream_complete, ref, result}),
+            else: result
+        end
+
+        case do_run_postgrex_transaction(connection, callback, opts) do
+          {:error, {:read_clock_stream_complete, ^ref, result}} -> {:ok, result}
+          result -> result
+        end
+      end
     )
   end
 
   defp do_run_postgrex_transaction(connection, fun, opts) do
+    callback = fun
+    fun = fn tx -> with_transaction_metadata(connection, tx, callback) end
+
     if context = Keyword.get(opts, :selecto_db_context) do
       DBConnection.run(
         connection,
@@ -2982,20 +3059,26 @@ defmodule SelectoDBPostgreSQL.Adapter do
               opts
             )
           else
-            with :ok <-
-                   SelectoDBPostgreSQL.DBContext.admit(
-                     &guard_statement(conn, &1, &2),
-                     context,
-                     false,
-                     conn
-                   ),
-                 do: Postgrex.transaction(conn, fun, opts)
+            if opts[:read_clock_stream] do
+              {:error, stream_in_transaction()}
+            else
+              with :ok <-
+                     SelectoDBPostgreSQL.DBContext.admit(
+                       &guard_statement(conn, &1, &2),
+                       context,
+                       false,
+                       conn
+                     ),
+                   do: Postgrex.transaction(conn, fun, opts)
+            end
           end
         end,
         client_cut(opts)
       )
     else
-      Postgrex.transaction(connection, fun, opts)
+      if opts[:read_clock_stream],
+        do: own_stream_transaction(connection, Keyword.get(opts, :timeout, 30_000), fun),
+        else: Postgrex.transaction(connection, fun, opts)
     end
   rescue
     e ->
@@ -3007,6 +3090,21 @@ defmodule SelectoDBPostgreSQL.Adapter do
          "PostgreSQL connection pool exited",
          Selecto.Error.exit_details(reason)
        )}
+  end
+
+  # Builders may configure another query on the same pool while this process
+  # holds its only connection. Version metadata must use the held checkout;
+  # it is stable for this transaction and never cached beyond its callback.
+  defp with_transaction_metadata(connection, tx, fun) do
+    key = {__MODULE__, :server_version, connection}
+    previous = Process.get(key)
+    Process.put(key, cached_server_version_major(tx))
+
+    try do
+      fun.(tx)
+    after
+      if previous, do: Process.put(key, previous), else: Process.delete(key)
+    end
   end
 
   defp run_ecto_transaction(repo, fun, opts) do
@@ -3049,7 +3147,14 @@ defmodule SelectoDBPostgreSQL.Adapter do
         Keyword.take(opts, [:timeout])
       )
     else
-      repo.transaction(fn -> fun.(repo) end, opts)
+      repo.checkout(
+        fn ->
+          if ecto_in_transaction?(repo),
+            do: {:ok, fun.(repo)},
+            else: repo.transaction(fn -> fun.(repo) end, opts)
+        end,
+        Keyword.take(opts, [:timeout])
+      )
     end
   rescue
     exception -> {:error, safe_exception(exception)}
@@ -4934,6 +5039,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp cached_server_version_major(connection) do
+    Process.get({__MODULE__, :server_version, connection}) ||
+      connection_server_version_major(connection)
+  end
+
+  defp connection_server_version_major(connection) do
     connection
     |> Postgrex.parameters()
     |> Map.get("server_version")
