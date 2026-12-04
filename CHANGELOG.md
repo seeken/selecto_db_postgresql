@@ -1,6 +1,7 @@
 CHANGES
 =======
 
+- Strengthen tenant-prefix regressions for engine-bound writes, function data sources, write tenant maps, missing schemas and set routing.
 - Route attached tenant prefixes through declared physical-relation qualification on reads, nested composition, streams and EXPLAIN. Refuse conflicting declared schemas and raw adapter `prefix:` options. Add executed three-schema synthetic regressions.
 
 V 0.6.0 (unreleased alpha migration)

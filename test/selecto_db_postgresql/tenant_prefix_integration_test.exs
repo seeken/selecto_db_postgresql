@@ -242,7 +242,18 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
     q = Selecto.select(ctx.q, ["name"])
     assert rows(Selecto.union(q, q)) == [["tenant_a"]]
     assert rows(Selecto.intersect(q, q)) == [["tenant_a"]]
-    assert rows(Selecto.except(q, q)) == []
+    excluded = ctx.q |> Selecto.filter({"amount", 10}) |> Selecto.select(["name"])
+    assert rows(Selecto.except(q, excluded)) == [["tenant_a"]]
+
+    error =
+      assert_raise Selecto.PolicyViolation, fn ->
+        Selecto.union(
+          q,
+          Selecto.select(Selecto.with_tenant(ctx.base, %{prefix: ctx.b}), ["name"])
+        )
+      end
+
+    assert error.type == :mixed_tenant_scopes
     assert rows(Selecto.select(ctx.q, [{:sum, "amount"}])) == [[100]]
 
     grouped =
@@ -305,14 +316,23 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
       |> Selecto.with_tenant(%{prefix: "tenant_missing_schema"})
       |> Selecto.select(["name"])
 
-    assert {:error, _} = Selecto.execute(missing)
-    assert {:error, _} = Selecto.execute_with_metadata(missing)
-    assert {:error, _} = Selecto.execute_count_with_metadata(missing)
-    assert {:error, _} = Selecto.explain(missing)
+    assert {:error, %Selecto.Error{details: %{sqlstate: "42P01"}}} = Selecto.execute(missing)
+
+    assert {:error, %Selecto.Error{details: %{sqlstate: "42P01"}}} =
+             Selecto.execute_with_metadata(missing)
+
+    assert {:error, %Selecto.Error{details: %{sqlstate: "42P01"}}} =
+             Selecto.execute_count_with_metadata(missing)
+
+    assert {:error, %Selecto.Error{details: %{sqlstate: "42P01"}}} = Selecto.explain(missing)
 
     case Selecto.execute_stream(missing) do
-      {:error, _} -> :ok
-      {:ok, stream} -> assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
+      {:error, %Selecto.Error{details: %{sqlstate: "42P01"}}} ->
+        :ok
+
+      {:ok, stream} ->
+        error = assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
+        assert error.details.sqlstate == "42P01"
     end
 
     assert {:error, %{code: :unsupported_feature}} =
@@ -453,10 +473,260 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
              SelectoUpdato.execute(
                SelectoUpdato.update(SelectoUpdato.new(ctx.domain), %{name: "changed"}),
                ctx.base,
-               context: %{prefix: ctx.a}
+               context: %{tenant: %{prefix: ctx.a}}
              )
 
     unchanged(ctx)
+  end
+
+  test "engine-bound writes cannot discard their read context through another target", ctx do
+    op =
+      ctx.q
+      |> Selecto.write()
+      |> SelectoUpdato.filters([{"id", 1}])
+      |> SelectoUpdato.update(%{name: "changed"})
+
+    for target <- [ctx.base, Selecto.with_tenant(ctx.base, %{prefix: ctx.b})] do
+      assert {:error, %{code: :unsupported_feature}} = SelectoUpdato.execute(op, target)
+      assert {:error, %{code: :unsupported_feature}} = SelectoUpdato.preview(op, target)
+
+      assert {:error, %{code: :unsupported_feature}} =
+               SelectoUpdato.run(%SelectoUpdato.Multi{operations: [one: op]}, target)
+    end
+
+    # Different non-prefix read contexts also refuse without changing the
+    # established same-context row-tenant write behavior.
+    attached = Selecto.with_tenant(ctx.base, %{required_filters: [{"id", 1}]})
+    row_op = attached |> Selecto.write() |> SelectoUpdato.update(%{name: "changed"})
+    assert {:error, %{code: :tenant_context_mismatch}} = SelectoUpdato.execute(row_op, ctx.base)
+    assert {:error, %{code: :tenant_context_mismatch}} = SelectoUpdato.preview(row_op, ctx.base)
+
+    assert {:error, %{code: :tenant_context_mismatch}} =
+             SelectoUpdato.run(%SelectoUpdato.Multi{operations: [one: row_op]}, ctx.base)
+
+    unchanged(ctx)
+  end
+
+  test "write tenant prefixes build and return structured refusals at dispatch", ctx do
+    for tenant <- [%{tenant_id: 1, prefix: ctx.a}, %{"prefix" => ctx.a}, %{prefix: false}] do
+      op =
+        ctx.domain
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.with_tenant(tenant)
+        |> SelectoUpdato.filters([{"id", 1}])
+        |> SelectoUpdato.update(%{name: "changed"})
+
+      assert {:error, %Selecto.Error{type: :unsupported_feature}} =
+               SelectoUpdato.execute(op, ctx.base)
+
+      assert {:error, %Selecto.Error{type: :unsupported_feature}} =
+               SelectoUpdato.preview(op, ctx.base)
+
+      assert {:error, %Selecto.Error{type: :unsupported_feature}} =
+               SelectoUpdato.run(%SelectoUpdato.Multi{operations: [one: op]}, ctx.base)
+    end
+
+    unchanged(ctx)
+  end
+
+  test "host context prefix metadata writes only the intended declared table", ctx do
+    domain = put_in(ctx.domain, [:source, :source_schema], ctx.a)
+    target = Selecto.configure!(domain, ctx.c, adapter: Adapter)
+
+    op =
+      target
+      |> Selecto.write()
+      |> SelectoUpdato.filters([{"id", 1}])
+      |> SelectoUpdato.update(%{name: "metadata_write"})
+
+    assert {:ok, _} = SelectoUpdato.preview(op, target, context: %{actor_id: 1, prefix: "SKU-"})
+    assert {:ok, _} = SelectoUpdato.execute(op, target, context: %{actor_id: 1, prefix: "SKU-"})
+    assert sql(ctx.c, "SELECT name FROM #{ctx.a}.#{ctx.table} WHERE id=1") == [["metadata_write"]]
+    sql(ctx.c, "UPDATE #{ctx.a}.#{ctx.table} SET name='tenant_a' WHERE id=1")
+    unchanged(ctx)
+  end
+
+  test "declared table functions require the exact prefix and scalars keep their names", ctx do
+    function = "selecto_cert_function_#{ctx.table}"
+
+    for schema <- ["public", ctx.a, ctx.b] do
+      sql(
+        ctx.c,
+        "CREATE FUNCTION #{schema}.#{function}(text) RETURNS TABLE(title text) LANGUAGE SQL AS 'SELECT title FROM #{schema}.#{ctx.child}'"
+      )
+    end
+
+    on_exit(fn ->
+      {:ok, c} = Adapter.connect(ConnectionOptions.options())
+      sql(c, "DROP FUNCTION public.#{function}(text)")
+      GenServer.stop(c)
+    end)
+
+    # Bare and qualified scalar names remain exactly as declared.
+    functions = fn name ->
+      %{
+        "detail" => %{
+          kind: :table,
+          sql_name: name,
+          args: [%{name: :value, type: :string, source: :selector}],
+          returns: %{columns: %{title: %{type: :string}}},
+          allowed_in: [:lateral, :query_member]
+        },
+        "bare_scalar" => %{
+          kind: :scalar,
+          sql_name: "lower",
+          args: [%{name: :value, type: :string, source: :selector}],
+          returns: :string,
+          allowed_in: [:select]
+        },
+        "qualified_scalar" => %{
+          kind: :scalar,
+          sql_name: "pg_catalog.upper",
+          args: [%{name: :value, type: :string, source: :selector}],
+          returns: :string,
+          allowed_in: [:select]
+        }
+      }
+    end
+
+    make = fn name ->
+      ctx.domain
+      |> Map.put(:functions, functions.(name))
+      |> Selecto.configure!(ctx.c, adapter: Adapter)
+      |> Selecto.with_tenant(%{prefix: ctx.a})
+    end
+
+    for name <- [function, "public.#{function}", "#{ctx.b}.#{function}"] do
+      q =
+        make.(name)
+        |> Selecto.lateral_join(:left, Selecto.udf_table("detail", ["name"]), "detail")
+        |> Selecto.select(["name", "detail.title"])
+
+      assert {:error, %{code: :unsupported_feature}} = Selecto.execute(q)
+      error = assert_raise Selecto.Builder.ScopeRefusal, fn -> Selecto.to_sql(q) end
+      assert error.error.code == :unsupported_feature
+
+      members =
+        put_in(ctx.domain, [:functions], functions.(name))
+        |> Map.put(:query_members, %{
+          laterals: %{
+            detail: %{
+              source: Selecto.udf_table("detail", ["name"]),
+              as: "detail",
+              join_type: :left
+            }
+          }
+        })
+
+      member_query =
+        members
+        |> Selecto.configure!(ctx.c, adapter: Adapter)
+        |> Selecto.with_tenant(%{prefix: ctx.a})
+        |> Selecto.with_lateral(:detail)
+        |> Selecto.select(["name", "detail.title"])
+
+      assert {:error, %{code: :unsupported_feature}} = Selecto.execute(member_query)
+    end
+
+    q = make.("#{ctx.a}.#{function}")
+
+    joined =
+      q
+      |> Selecto.lateral_join(:left, Selecto.udf_table("detail", ["name"]), "detail")
+      |> Selecto.select(["name", "detail.title"])
+
+    assert rows(joined) == [["tenant_a", "tenant_a_child"]]
+    {sql, _} = Selecto.to_sql(joined)
+    assert sql =~ "#{ctx.a}.#{function}("
+
+    member_domain =
+      ctx.domain
+      |> Map.put(:functions, functions.("#{ctx.a}.#{function}"))
+      |> Map.put(:query_members, %{
+        laterals: %{
+          detail: %{
+            source: Selecto.udf_table("detail", ["name"]),
+            as: "detail",
+            join_type: :left
+          }
+        }
+      })
+
+    member_query =
+      member_domain
+      |> Selecto.configure!(ctx.c, adapter: Adapter)
+      |> Selecto.with_tenant(%{prefix: ctx.a})
+      |> Selecto.with_lateral(:detail)
+      |> Selecto.select(["name", "detail.title"])
+
+    assert rows(member_query) == [["tenant_a", "tenant_a_child"]]
+
+    # A callback-built CTE has no attached prefix of its own; its declared
+    # function data source must still honor the enclosing tenant context.
+    for name <- [function, "#{ctx.a}.#{function}"] do
+      cte_query =
+        ctx.q
+        |> Selecto.with_cte(
+          "function_details",
+          fn ->
+            ctx.domain
+            |> Map.put(:functions, functions.(name))
+            |> Selecto.configure!(ctx.c, adapter: Adapter)
+            |> Selecto.lateral_join(:left, Selecto.udf_table("detail", ["name"]), "detail")
+            |> Selecto.select(["id", "detail.title"])
+          end,
+          join: [owner_key: :id, related_key: :id, fields: %{title: %{type: :string}}]
+        )
+        |> Selecto.select(["name", "function_details.title"])
+
+      if name == function do
+        assert {:error, %{code: :unsupported_feature}} = Selecto.execute(cte_query)
+      else
+        assert rows(cte_query) == [["tenant_a", "tenant_a_child"]]
+      end
+    end
+
+    scalar =
+      Selecto.select(q, [{:udf, "bare_scalar", ["name"]}, {:udf, "qualified_scalar", ["name"]}])
+
+    assert rows(scalar) == [["tenant_a", "TENANT_A"]]
+    {sql, _} = Selecto.to_sql(scalar)
+    assert sql =~ "lower("
+    assert sql =~ "pg_catalog.upper("
+    unchanged(ctx)
+  end
+
+  test "unprefixed builders match the original direct compiler callback count", ctx do
+    Process.put(:prefix_callback_count, 0)
+
+    builder = fn ->
+      Process.put(:prefix_callback_count, Process.get(:prefix_callback_count) + 1)
+      child_query(ctx)
+    end
+
+    q =
+      ctx.base
+      |> Selecto.with_cte("callback_details", builder,
+        join: [owner_key: :id, related_key: :parent_id, fields: %{title: %{type: :string}}]
+      )
+      |> Selecto.lateral_join(:left, fn _ -> builder.() end, "callback_lateral")
+      |> Selecto.select(["name", "callback_details.title"])
+
+    # 36a7f2c gen_sql_with_joins delegates directly to this compiler.
+    Process.put(:prefix_callback_count, 0)
+    Selecto.Builder.Sql.build_with_joins(q, [])
+    baseline = Process.get(:prefix_callback_count)
+    assert baseline > 0
+    Process.put(:prefix_callback_count, 0)
+    Selecto.to_sql(q)
+    assert Process.get(:prefix_callback_count) == baseline
+    Process.put(:prefix_callback_count, 0)
+    Selecto.gen_sql_with_joins(q, [])
+    assert Process.get(:prefix_callback_count) == baseline
+    Process.put(:prefix_callback_count, 0)
+    assert length(rows(q)) == 2
+    # Executed against 36a7f2c with this associated domain: 10 callbacks.
+    assert Process.get(:prefix_callback_count) == 10
   end
 
   test "a separately governed declared-schema domain executes all four write controls", ctx do
