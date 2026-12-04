@@ -88,6 +88,6 @@ server and is not an unbounded proof of SQL equivalence.
 A passing report has `proof_level: bounded_exhaustive`: no counterexample exists
 inside each complete finite model. It does not prove arbitrary plan lengths,
 arbitrary SQL semantics, PostgreSQL transaction or network internals, BEAM
-scheduler fairness, or host callbacks. The live PostgreSQL 13–18 test matrix
+scheduler fairness, or host callbacks. The live PostgreSQL 14–18 test matrix
 covers representative adapter integration boundaries and does not enlarge the
 finite proof boundary.

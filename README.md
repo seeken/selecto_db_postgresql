@@ -21,7 +21,8 @@ end
 ```
 
 Postgrex 0.22.x is the supported driver series; the lockfile and PostgreSQL
-matrix use 0.22.4.
+matrix use 0.22.4. PostgreSQL 14 is the minimum supported server version;
+the live CI matrix covers PostgreSQL 14–18.
 
 ## Verification
 

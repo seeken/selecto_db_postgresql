@@ -7,6 +7,7 @@ Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-
 
 ### Breaking changes — upgrading from 0.4.x
 
+- Requires PostgreSQL 14 or later; the PostgreSQL 13 CI lane is removed.
 - Integrates core 0.6's tagged `configure/3` / `configure!/3` and the
   unified `%Selecto.Error{code, type, details}`. Lazy read failures raise
   `Selecto.Error`; unknown external codes stay strings.

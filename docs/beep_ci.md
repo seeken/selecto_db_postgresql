@@ -1,6 +1,6 @@
 # PostgreSQL adapter CI
 
-The quality job and six separate PostgreSQL 13–18 live jobs run in disposable
+The quality job and five separate PostgreSQL 14–18 live jobs run in disposable
 isolated CI guests. Each live job owns a digest-pinned official PostgreSQL service.
 GitHub starts and removes that service inside its guest; the guest and its disk
 overlay are removed after the job. Matrix `fail-fast: false` preserves every
@@ -22,7 +22,7 @@ protocol profiles and 232-case differential contract remain exact.
 
 CI installs exact Elixir 1.20.0 / OTP 29.0.2. Local helper and quality checks
 use the installed Elixir 1.19.5 / OTP 28.4.1; they do not replace the forthcoming
-seven-job proof on the selected CI runtime.
+six-job proof on the selected CI runtime.
 
 ## Immutable source and credentials
 

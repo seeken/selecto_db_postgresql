@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
-  @selecto_ref "8456e1d5f72a98183815789989d895e6d75ddb44"
+  @selecto_ref "c4ac3d997e42fe0b1b6255dce8afcf1892c127ca"
   @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 
@@ -22,7 +22,9 @@ defmodule SelectoDBPostgreSQL.MixProject do
       dialyzer: [
         plt_add_apps: [:mix],
         plt_core_path: "priv/plts",
-        plt_file: {:no_warn, "priv/plts/dialyzer.plt"}
+        plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
+        ignore_warnings: ".dialyzer_ignore.exs",
+        list_unused_filters: true
       ]
     ]
   end
