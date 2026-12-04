@@ -637,7 +637,7 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
 
     assert rows(joined) == [["tenant_a", "tenant_a_child"]]
     {sql, _} = Selecto.to_sql(joined)
-    assert sql =~ "#{ctx.a}.#{function}("
+    assert sql =~ ~s|"#{ctx.a}".#{function}(|
 
     member_domain =
       ctx.domain
@@ -693,6 +693,204 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
     {sql, _} = Selecto.to_sql(scalar)
     assert sql =~ "lower("
     assert sql =~ "pg_catalog.upper("
+    unchanged(ctx)
+  end
+
+  defp assert_nested_prefix_refusal(query) do
+    for compile <- [
+          &Selecto.to_sql/1,
+          &Selecto.gen_sql(&1, []),
+          &Selecto.gen_sql_with_joins(&1, [])
+        ] do
+      refusal = assert_raise Selecto.Builder.ScopeRefusal, fn -> compile.(query) end
+      assert refusal.error.details.code == :tenant_prefix_mismatch
+      refute Selecto.Tenant.Prefix.compiling?()
+    end
+
+    assert {:error, %{code: :tenant_prefix_mismatch, details: %{code: :tenant_prefix_mismatch}}} =
+             Selecto.execute(query)
+  end
+
+  defp prefixed_callback_cte(query, ctx) do
+    query
+    |> Selecto.with_cte(
+      "callback_details",
+      fn ->
+        child_query(ctx) |> Selecto.with_tenant(%{prefix: ctx.a})
+      end,
+      join: [owner_key: :id, related_key: :parent_id, fields: %{title: %{type: :string}}]
+    )
+    |> Selecto.select(["name", "callback_details.title"])
+  end
+
+  test "unprefixed CTE refuses a callback returning a prefixed query", ctx do
+    assert_nested_prefix_refusal(prefixed_callback_cte(ctx.base, ctx))
+    unchanged(ctx)
+  end
+
+  test "unprefixed LATERAL refuses a callback returning a prefixed query", ctx do
+    query =
+      ctx.base
+      |> Selecto.lateral_join(
+        :left,
+        fn _ ->
+          child_query(ctx) |> Selecto.with_tenant(%{prefix: ctx.a})
+        end,
+        "details"
+      )
+      |> Selecto.select(["name", "details.title"])
+
+    assert_nested_prefix_refusal(query)
+    unchanged(ctx)
+  end
+
+  test "unprefixed subquery refuses a nested callback returning a prefixed query", ctx do
+    # join_subquery compiles once at construction. Change only the callback's
+    # returned context afterwards to exercise compilation of the stored query.
+    Process.put(:callback_prefix, nil)
+
+    sub =
+      ctx.base
+      |> Selecto.with_cte(
+        "callback_details",
+        fn ->
+          query = child_query(ctx)
+
+          case Process.get(:callback_prefix) do
+            nil -> query
+            prefix -> Selecto.with_tenant(query, %{prefix: prefix})
+          end
+        end,
+        join: [owner_key: :id, related_key: :parent_id, fields: %{title: %{type: :string}}]
+      )
+      |> Selecto.select(["id", "callback_details.title"])
+
+    query =
+      ctx.base
+      |> Selecto.DynamicJoin.join_subquery(:detail, sub, on: [%{left: "id", right: "id"}])
+      |> Selecto.select(["name", "detail.title"])
+
+    Process.put(:callback_prefix, ctx.a)
+    assert_nested_prefix_refusal(query)
+    unchanged(ctx)
+  end
+
+  test "unprefixed set operand refuses a callback returning a prefixed query", ctx do
+    left = prefixed_callback_cte(ctx.base, ctx)
+    right = Selecto.select(ctx.base, ["name", "children.title"])
+    assert_nested_prefix_refusal(Selecto.union(left, right))
+    unchanged(ctx)
+  end
+
+  test "unprefixed query member refuses a callback returning a prefixed query", ctx do
+    domain =
+      Map.put(ctx.domain, :query_members, %{
+        ctes: %{
+          details: %{
+            query_builder: fn -> child_query(ctx) |> Selecto.with_tenant(%{prefix: ctx.a}) end,
+            join: %{owner_key: :id, related_key: :parent_id, type: :left}
+          }
+        }
+      })
+
+    query =
+      domain
+      |> Selecto.configure!(ctx.c, adapter: Adapter)
+      |> Selecto.with_cte(:details)
+      |> Selecto.select(["name", "details.title"])
+
+    assert_nested_prefix_refusal(query)
+    unchanged(ctx)
+  end
+
+  test "mixed-case schema routes both physical tables and matching table functions", ctx do
+    schema = "TenantMix_#{System.unique_integer([:positive])}"
+    function = "prefix_details"
+    sql(ctx.c, ~s(CREATE SCHEMA "#{schema}"))
+
+    on_exit(fn ->
+      {:ok, c} = Adapter.connect(ConnectionOptions.options())
+      sql(c, ~s(DROP SCHEMA "#{schema}" CASCADE))
+      GenServer.stop(c)
+    end)
+
+    for {table, fields, values} <- [
+          {ctx.table, "id int, name text, amount int", "1, 'mixed_tenant', 300"},
+          {ctx.child, "id int, parent_id int, title text", "1, 1, 'mixed_child'"}
+        ] do
+      sql(ctx.c, ~s|CREATE TABLE "#{schema}".#{table} (#{fields})|)
+      sql(ctx.c, ~s|INSERT INTO "#{schema}".#{table} VALUES (#{values})|)
+    end
+
+    sql(
+      ctx.c,
+      ~s|CREATE FUNCTION "#{schema}".#{function}(text) RETURNS TABLE(title text) LANGUAGE SQL AS 'SELECT title FROM "#{schema}".#{ctx.child}'|
+    )
+
+    domain =
+      Map.put(ctx.domain, :functions, %{
+        "detail" => %{
+          kind: :table,
+          sql_name: "#{schema}.#{function}",
+          args: [%{name: :value, type: :string, source: :selector}],
+          returns: %{columns: %{title: %{type: :string}}},
+          allowed_in: [:lateral]
+        }
+      })
+
+    query =
+      domain
+      |> Selecto.configure!(ctx.c, adapter: Adapter)
+      |> Selecto.with_tenant(%{prefix: schema})
+      |> Selecto.lateral_join(:left, Selecto.udf_table("detail", ["name"]), "detail")
+      |> Selecto.select(["name", "children.title", "detail.title"])
+
+    {statement, []} = Selecto.to_sql(query)
+    assert statement =~ ~s("#{schema}".#{ctx.table})
+    assert statement =~ ~s("#{schema}".#{ctx.child})
+    assert statement =~ ~s|"#{schema}".#{function}(|
+    assert rows(query) == [["mixed_tenant", "mixed_child", "mixed_child"]]
+    unchanged(ctx)
+  end
+
+  test "malformed write tenants return structured refusals without effects", ctx do
+    operation =
+      SelectoUpdato.new(ctx.domain)
+      |> SelectoUpdato.filters([{"id", 1}])
+      |> SelectoUpdato.update(%{name: "must_not_change"})
+
+    for tenant <- [[1, 2], ["tenant_a"], [{"prefix", ctx.a}], 1.5, {:tenant, 1}] do
+      for opts <- [
+            [tenant: tenant],
+            [context: %{tenant: tenant}],
+            [context: %{"tenant" => tenant}],
+            [context: [tenant: tenant]]
+          ] do
+        assert {:error, %{details: %{code: :invalid_tenant_context}}} =
+                 SelectoUpdato.execute(operation, ctx.base, opts)
+
+        assert {:error, %{details: %{code: :invalid_tenant_context}}} =
+                 SelectoUpdato.preview(operation, ctx.base, opts)
+      end
+
+      built = SelectoUpdato.with_tenant(operation, tenant)
+
+      assert {:error, %{details: %{code: :invalid_tenant_context}}} =
+               SelectoUpdato.execute(built, ctx.base)
+
+      assert {:error, %{details: %{code: :invalid_tenant_context}}} =
+               SelectoUpdato.preview(built, ctx.base)
+
+      assert {:error, %{details: %{code: :invalid_tenant_context}}} =
+               SelectoUpdato.run(%SelectoUpdato.Multi{operations: [one: built]}, ctx.base)
+    end
+
+    assert {:error, %{details: %{code: :unsupported_feature}}} =
+             SelectoUpdato.execute(
+               SelectoUpdato.with_tenant(operation, %{prefix: ctx.a}),
+               ctx.base
+             )
+
     unchanged(ctx)
   end
 

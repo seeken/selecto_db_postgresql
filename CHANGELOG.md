@@ -1,6 +1,7 @@
 CHANGES
 =======
 
+- Verify callback-hidden prefixes refuse SQL generation and execution across CTE, LATERAL, subquery, set and named member composition; cover mixed-case table-function schemas and malformed write tenant inputs.
 - Strengthen tenant-prefix regressions for engine-bound writes, function data sources, write tenant maps, missing schemas and set routing.
 - Route attached tenant prefixes through declared physical-relation qualification on reads, nested composition, streams and EXPLAIN. Refuse conflicting declared schemas and raw adapter `prefix:` options. Add executed three-schema synthetic regressions.
 
