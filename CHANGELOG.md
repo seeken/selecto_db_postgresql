@@ -36,6 +36,8 @@ Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-
 
 ### Added and changed
 
+- User-data comparisons and casts use plain SQL, preserving native extension-type equality in foreign-key guards, MERGE and candidate lookups.
+
 - Database context for row-level security: a bound role and settings applied
   transaction-locally, first-use role admission, tenant binding and verification
   of caller-owned state. Streams pin their context connection, successful read

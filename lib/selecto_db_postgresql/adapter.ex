@@ -2113,7 +2113,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     order = Enum.map_join(request.identity_fields, ", ", &quote_identifier/1)
 
     "SELECT #{selected} FROM #{quote_relation(request.child_relation)} " <>
-      "WHERE #{quote_identifier(request.child_key)} OPERATOR(pg_catalog.=) $1 ORDER BY #{order} " <>
+      "WHERE #{quote_identifier(request.child_key)} = $1 ORDER BY #{order} " <>
       "LIMIT #{request.max_rows + 1}"
   end
 

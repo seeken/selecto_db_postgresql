@@ -203,7 +203,7 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
       quoted = Adapter.quote_identifier(field)
       # Postgrex decodes UUIDs as 16 bytes; rules consume their canonical text.
       case Map.fetch!(schema, field) do
-        ["uuid" | _] -> "CAST(" <> quoted <> " AS pg_catalog.text) AS " <> quoted
+        ["uuid" | _] -> "CAST(" <> quoted <> " AS text) AS " <> quoted
         _ -> quoted
       end
     end)

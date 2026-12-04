@@ -16,6 +16,11 @@ defmodule SelectoDBPostgreSQL.GraphCompilerTest do
 
     merge = Enum.at(preview.statements, 1)
     assert merge.text =~ "MERGE INTO \"order_items\" AS target"
+    assert merge.text =~ ~s|ON target."id" = source."id"|
+    assert merge.text =~ ~s|source."__selecto_existing" = FALSE|
+    assert merge.text =~ "$1::text, $2::bool, $3::int8"
+    refute merge.text =~ "pg_catalog."
+    refute merge.text =~ "OPERATOR("
     assert merge.text =~ "WHEN MATCHED AND"
     assert merge.text =~ "WHEN NOT MATCHED"
     assert merge.text =~ "WHEN NOT MATCHED BY SOURCE"

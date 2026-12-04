@@ -97,7 +97,7 @@ defmodule SelectoDBPostgreSQL.Mutation do
         # native UUID sources to canonical text before combining string operands;
         # the assignment compiler converts the result back for UUID targets.
         if Map.get(types, field) in [:uuid, "uuid"],
-          do: {:ok, %{compiled | text: "CAST(" <> compiled.text <> " AS pg_catalog.text)"}},
+          do: {:ok, %{compiled | text: "CAST(" <> compiled.text <> " AS text)"}},
           else: {:ok, compiled}
       end
     else

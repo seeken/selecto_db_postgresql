@@ -262,8 +262,8 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
      [value, tenant]}
   end
 
-  # A foreign-key guard's equality names pg_catalog's operator.
-  defp guard_equality(left, right), do: "#{left} OPERATOR(pg_catalog.=) #{right}"
+  # Resolve equality like a read or the referenced key's native comparison.
+  defp guard_equality(left, right), do: "#{left} = #{right}"
 
   defp guard_suffix(nil), do: ""
   defp guard_suffix(text), do: " AND " <> text
@@ -376,7 +376,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
     with {:ok, compiled} <- compile_value(value, opts, offset) do
       if uuid?,
-        do: {:ok, %{compiled | text: "CAST(" <> compiled.text <> " AS pg_catalog.uuid)"}},
+        do: {:ok, %{compiled | text: "CAST(" <> compiled.text <> " AS uuid)"}},
         else: {:ok, compiled}
     end
   end

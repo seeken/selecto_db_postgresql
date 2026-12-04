@@ -87,7 +87,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
          {:ok, returning_fields} <- returning_fields(node.rows) do
       on =
         Enum.map_join(identity_fields, " AND ", fn field ->
-          "target.#{quote_identifier(field)} OPERATOR(pg_catalog.=) source.#{quote_identifier(field)}"
+          "target.#{quote_identifier(field)} = source.#{quote_identifier(field)}"
         end)
 
       clauses =
@@ -347,25 +347,25 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
     |> Enum.uniq()
   end
 
-  defp postgres_cast(type) when type in [:integer, "integer"], do: "::pg_catalog.int8"
-  defp postgres_cast(type) when type in [:float, "float"], do: "::pg_catalog.float8"
-  defp postgres_cast(type) when type in [:decimal, "decimal"], do: "::pg_catalog.numeric"
+  defp postgres_cast(type) when type in [:integer, "integer"], do: "::int8"
+  defp postgres_cast(type) when type in [:float, "float"], do: "::float8"
+  defp postgres_cast(type) when type in [:decimal, "decimal"], do: "::numeric"
 
   defp postgres_cast(type) when type in [:string, "string", :text, "text"],
-    do: "::pg_catalog.text"
+    do: "::text"
 
-  defp postgres_cast(type) when type in [:boolean, "boolean"], do: "::pg_catalog.bool"
-  defp postgres_cast(type) when type in [:date, "date"], do: "::pg_catalog.date"
+  defp postgres_cast(type) when type in [:boolean, "boolean"], do: "::bool"
+  defp postgres_cast(type) when type in [:date, "date"], do: "::date"
 
   defp postgres_cast(type)
        when type in [:datetime, "datetime", :naive_datetime, "naive_datetime"],
-       do: "::pg_catalog.timestamp"
+       do: "::timestamp"
 
   defp postgres_cast(type) when type in [:utc_datetime, "utc_datetime"],
-    do: "::pg_catalog.timestamptz"
+    do: "::timestamptz"
 
-  defp postgres_cast(type) when type in [:uuid, "uuid"], do: "::pg_catalog.uuid"
-  defp postgres_cast(type) when type in [:binary, "binary"], do: "::pg_catalog.bytea"
+  defp postgres_cast(type) when type in [:uuid, "uuid"], do: "::uuid"
+  defp postgres_cast(type) when type in [:binary, "binary"], do: "::bytea"
   defp postgres_cast(_type), do: nil
 
   defp add_update_clause(clauses, [], _fields, _ownership), do: clauses
@@ -391,7 +391,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
 
     clauses ++
       [
-        "WHEN NOT MATCHED AND source.#{quote_identifier(@existing_column)} OPERATOR(pg_catalog.=) FALSE " <>
+        "WHEN NOT MATCHED AND source.#{quote_identifier(@existing_column)} = FALSE " <>
           "THEN INSERT (#{columns}) VALUES (#{values})"
       ]
   end
