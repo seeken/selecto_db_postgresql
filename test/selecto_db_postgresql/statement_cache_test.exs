@@ -1,8 +1,7 @@
 Code.require_file("../support/wire_trace.exs", __DIR__)
 
 defmodule SelectoDBPostgreSQL.StatementCacheTest do
-  # The `:statement_cache` setting (on by default; R63 was withdrawn by the
-  # user ruling of 2026-11-20): a statement is prepared once per connection
+  # The `:statement_cache` setting (on by default): a statement is prepared once per connection
   # under a hash-slot name, so a repeated statement costs one round trip
   # (Bind/Execute) instead of two (Parse/Describe, then Bind/Execute). A name
   # the server lost or whose result type changed is prepared again, and

@@ -3,7 +3,7 @@ defmodule SelectoDBPostgreSQL.FunctionVerification do
 
   alias Selecto.FunctionVerification.Request
 
-  # R48: Selecto's own catalog SQL names every operator and function.
+  # Selecto's own catalog SQL names every operator and function.
   @catalog_query """
   WITH requested AS (
     SELECT pg_catalog.to_regprocedure($1::pg_catalog.text)::pg_catalog.oid AS oid

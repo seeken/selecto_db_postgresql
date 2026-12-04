@@ -1,6 +1,8 @@
 # SelectoDBPostgreSQL
 
-The unreleased native API migration is documented in [the migration guide](docs/migration-0.6.md).
+Install the 0.6.0 beta with `{:selecto_db_postgresql, "~> 0.6.0"}`.
+
+The 0.6.0 beta native API migration is documented in [the migration guide](docs/migration-0.6.md).
 
 PostgreSQL adapter package for the Selecto ecosystem.
 
@@ -92,9 +94,8 @@ introspection and function verification stay unnamed. On an Ecto repository
 the repository's own `:prepare` setting governs the repository's queries, and
 the adapter's own statements run unnamed there.
 
-Between 2026-11-06 and 2026-11-20 every statement ran unnamed (R63, against
-server code swapping a named statement). That threat is outside the threat
-model, and the user ruling of 2026-11-20 withdrew R63.
+Server code swapping a named statement is outside the host/database-owner
+threat model.
 
 ### Optional raw jsonb results
 
@@ -251,8 +252,7 @@ transaction opened with a raw text `BEGIN` is the host's too):
   autocommit: no transaction, no `READ ONLY`, no `statement_timeout`, one
   round trip once it is prepared. **It is not read-only:** a generated read
   that reaches a view or function of the host's that writes (an audit
-  function, `nextval`) commits that write. Until the user ruling of
-  2026-11-20 narrowed R55 it was refused with SQLSTATE 25006; a host that
+  function, `nextval`) commits that write. It was previously refused with SQLSTATE 25006; a host that
   wants that refusal back gives its read role or read pool
   `default_transaction_read_only = on`.
 - **No transaction open, a read with a deadline, or hand-built text:** the
@@ -473,3 +473,7 @@ Reads/streams roll back their context; governed writes commit or roll back it.
 Caller-owned transactions are verified without changing role/settings.
 See the [database context guide](docs/db_context.md) for declarations, ownership,
 RLS grants, tenant binding, privacy and measured wire costs.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

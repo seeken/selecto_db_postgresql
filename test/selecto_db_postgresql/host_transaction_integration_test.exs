@@ -818,7 +818,7 @@ defmodule SelectoDBPostgreSQL.HostTransactionIntegrationTest do
       assert {:ok, %{rows: [["CTE"]]}} =
                Adapter.execute(ctx.connection, search, [], selecto_read: true)
 
-      # Hand-built text is the server's to read (R68): its CTE, never the table.
+      # Hand-built text is the server's to read: its CTE, never the table.
       cycle =
         "WITH RECURSIVE #{body} CYCLE n SET is_c USING p, #{r} AS (SELECT 'CTE' AS v) " <>
           "SELECT v FROM #{r}"

@@ -1,7 +1,7 @@
 Code.require_file("../support/wire_trace.exs", __DIR__)
 
 defmodule SelectoDBPostgreSQL.ReadShapesIntegrationTest do
-  # The user rulings of 2026-11-20 (R63 withdrawn, R55 narrowed):
+  # Read execution shapes:
   #
   # - a generated read with no deadline asked for is one autocommit statement:
   #   no transaction, no READ ONLY, no statement_timeout;
@@ -135,7 +135,7 @@ defmodule SelectoDBPostgreSQL.ReadShapesIntegrationTest do
 
     test "the server saw no transaction around it: a write the host's function makes commits",
          ctx do
-      # The documented consequence of narrowing R55. Under BEGIN READ ONLY this
+      # The documented consequence of narrowing. Under BEGIN READ ONLY this
       # refused with 25006; under BEGIN ... ROLLBACK it would be undone.
       assert {:ok, %{rows: [[102]]}} =
                Adapter.execute(ctx.c, "SELECT public.#{ctx.table}_touch()", [], @default)

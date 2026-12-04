@@ -1,7 +1,6 @@
 # Migrating to PostgreSQL adapter 0.6
 
-This unreleased alpha release accompanies core 0.6 (already selected by the
-compose rollout) and SelectoApi 0.3. Install compatible versions together.
+This 0.6.0 beta release accompanies core 0.6 and SelectoApi 0.6. Install compatible versions together.
 The Postgrex requirement remains the supported `~> 0.22.0` series.
 
 `Selecto.configure/3` returns `{:ok, engine}` or `{:error, %Selecto.Error{}}`.

@@ -4,7 +4,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
   alias Selecto.Domain.Relations
 
   # Relations a domain declares a schema for (`source_schema`, or the schema
-  # its query inherits from a root that declares one, R59) are written with it
+  # its query inherits from a root that declares one) are written with it
   # in the statement a read runs: Selecto compiles relation names plainly, and
   # this names the declared ones `"schema"."relation"`. Nothing is read from
   # the catalog. A relation no domain declares a schema for stays as compiled
@@ -18,8 +18,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
   declared with, across every query the statement compiles
   (Selecto.Executor.read_scopes/1), each against its own declarations and
   root. `source_schema` next to a `source_table` in the query's domain decides;
-  else, under a root that declares its schema, the relation is read there
-  (R59). A nested query (a subquery join's, a CTE's, a LATERAL join's) whose
+  else, under a root that declares its schema, the relation is read there. A nested query (a subquery join's, a CTE's, a LATERAL join's) whose
   domain declares no schema takes its nearest enclosing query's, and a
   retargeted query its origin's. The compiled SQL names a relation once for
   the whole statement, so a name read in two schemas, or declared in one query
@@ -149,7 +148,7 @@ defmodule SelectoDBPostgreSQL.DeclaredSchema do
   or INTO (quoted or bare, not already qualified, not a function call) that
   `map` (relations/1) declares a schema for to `"schema".name`, `{:ok, sql}`.
 
-  CTE names are scoped (R33): in a leading non-recursive WITH, a CTE's own
+  CTE names are scoped: in a leading non-recursive WITH, a CTE's own
   body and the bodies before it see the real relation of that name (a
   query member named like the relation it reads), the bodies after it and
   the main query see the CTE. A CTE name equal to a relation of `map` that

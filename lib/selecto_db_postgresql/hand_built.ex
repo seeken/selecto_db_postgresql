@@ -2,7 +2,7 @@ defmodule SelectoDBPostgreSQL.HandBuilt do
   @moduledoc false
 
   # Hand-built read text: SQL a host passed to a Selecto read path, wholly the
-  # host's (R68, R71). Selecto never rewrites it; it checks only that it is a
+  # host's. Selecto never rewrites it; it checks only that it is a
   # read by its first word.
 
   alias Selecto.Write.Error

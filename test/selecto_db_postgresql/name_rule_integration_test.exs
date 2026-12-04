@@ -238,7 +238,7 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
 
     assert refusal(both) == {:relation_ambiguous, [ctx.t.r]}
 
-    # An undeclared subquery takes its root's declared schema (R59).
+    # An undeclared subquery takes its root's declared schema.
     inherits =
       q(ctx, alt(p(ctx), ctx))
       |> Selecto.filter({"id", {:subquery, :in, rated(ctx)}})

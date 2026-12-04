@@ -17,7 +17,7 @@ defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
     exec!(setup, "CREATE SCHEMA #{schema}")
     GenServer.stop(setup)
 
-    # The schema is the connection's startup search_path (R29).
+    # The schema is the connection's startup search_path.
     {:ok, connection} = Adapter.connect(Keyword.put(options, :parameters, search_path: schema))
 
     Process.unlink(connection)
@@ -297,7 +297,7 @@ defmodule SelectoDBPostgreSQL.PostImageIntegrationTest do
   end
 
   test "inside the caller's transaction a refused write undoes its own DML", %{connection: c} do
-    # w3exrev16 item 18: the caller ignores the refusal and commits.
+    # the caller ignores the refusal and commits.
     assert {:ok, {refused, applied}} =
              Postgrex.transaction(c, fn conn ->
                refused =

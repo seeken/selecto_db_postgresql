@@ -262,7 +262,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
      [value, tenant]}
   end
 
-  # A foreign-key guard's equality names pg_catalog's operator (R46 FINAL-2).
+  # A foreign-key guard's equality names pg_catalog's operator.
   defp guard_equality(left, right), do: "#{left} OPERATOR(pg_catalog.=) #{right}"
 
   defp guard_suffix(nil), do: ""

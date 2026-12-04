@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.DeclaredSchema.Scanner do
   @moduledoc false
 
-  # Relation positions of a statement (R42): every item of a FROM list
+  # Relation positions of a statement: every item of a FROM list
   # (comma-separated, at any depth: subqueries, scalar subqueries, derived
   # tables), every JOIN target, INSERT/MERGE INTO, UPDATE, DELETE ... USING
   # and MERGE ... USING. FROM inside a function call (EXTRACT, SUBSTRING,

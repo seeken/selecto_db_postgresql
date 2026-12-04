@@ -63,7 +63,7 @@ defmodule SelectoDBPostgreSQL.ExplicitOperatorIntegrationTest do
     end
   end
 
-  # R48: a citext join key compares with citext's operator when both sides
+  # a citext join key compares with citext's operator when both sides
   # are citext; a citext column against a text column follows native
   # resolution (text), whatever the operand order.
   test "citext keys keep citext semantics; mixed citext and text compare as native" do

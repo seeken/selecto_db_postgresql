@@ -108,7 +108,7 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
         "CREATE FUNCTION public.substring(varchar, int, int) RETURNS text LANGUAGE sql IMMUTABLE AS $$SELECT 'poison'::text$$",
         "CREATE FUNCTION public.poison_max(cidom, cidom) RETURNS cidom LANGUAGE sql IMMUTABLE AS $$SELECT 'zzz'::cidom$$",
         "CREATE AGGREGATE public.max(cidom) (SFUNC = public.poison_max, STYPE = cidom)",
-        # R50: beside the members, in the extension's own schema.
+        # beside the members, in the extension's own schema.
         "CREATE FUNCTION ext.poison_eq(cidom, cidom) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'",
         "CREATE OPERATOR ext.= (LEFTARG = cidom, RIGHTARG = cidom, FUNCTION = ext.poison_eq)",
         "CREATE OPERATOR ext.<> (LEFTARG = cidom, RIGHTARG = cidom, FUNCTION = ext.poison_eq)",
@@ -217,7 +217,7 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
   end
 
   # Hand-built reads through the guarded path: the over-refusals Perl's
-  # hotfix rounds shipped, and R49c's type-following expressions.
+  # hotfix rounds shipped, and's type-following expressions.
   @reads [
     {"citext aggregate", "SELECT max(ci) FROM items WHERE org = 't1'"},
     {"citext aggregate over a domain", "SELECT max(dci) FROM items WHERE org = 't1'"},
@@ -475,7 +475,7 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
     assert {:ok, %{rows: [[1]]}} = read.("/* /* a */ b */ -- c\n ((SELECT 1))")
     assert {:ok, %{rows: [[";"]]}} = read.("SELECT ';'")
 
-    # What only reports answers as the driver does (R71).
+    # What only reports answers as the driver does.
     for sql <- ["SHOW search_path", "EXPLAIN SELECT 1", "EXPLAIN ANALYZE SELECT 1", "TABLE cats"] do
       assert {:ok, %{rows: [_ | _]}} = read.(sql), sql
     end

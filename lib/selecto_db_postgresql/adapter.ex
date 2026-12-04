@@ -38,8 +38,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   are qualified using that declaration.
 
   A generated read is not `READ ONLY`, so one that reaches a view or function
-  of the host's that writes commits that write. It was refused with 25006
-  before the user ruling of 2026-11-20 that narrowed R55.
+  of the host's that writes commits that write. It was previously refused with SQLSTATE 25006.
 
   Every read refuses a session whose `client_encoding` is not UTF8
   (`reason: :client_encoding`). The value is the one the server reports to the
@@ -92,7 +91,6 @@ defmodule SelectoDBPostgreSQL.Adapter do
   per call, introspection and function verification stay unnamed. Ecto
   repository connections keep the repository's own `:prepare` setting for the
   repository's queries; the adapter's own statements run unnamed there.
-  R63 (every statement unnamed) was withdrawn by the user ruling of 2026-11-20.
   """
 
   defmodule Control do
@@ -470,12 +468,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  # R71: what a read is, from what Selecto's executor said about its compile.
+  # what a read is, from what Selecto's executor said about its compile.
   #
   # `:generated`: every part of it is Selecto's. `:mixed`: Selecto built it and
   # it carries a host fragment, kept verbatim. Both name the relations their
   # domains declare a schema for with it (prepare_read/2). `:hand_built`: the
-  # text is wholly the host's (R68), runs as written, and must be a read by its
+  # text is wholly the host's, runs as written, and must be a read by its
   # first word.
   defp classify_read(query, opts) do
     kind = read_kind(opts)
@@ -692,7 +690,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end)
   end
 
-  # R72: a last resort, when a read's own transaction could not be ended:
+  # a last resort, when a read's own transaction could not be ended:
   # visible to the holder, whose next statement fails.
   defp close_connection(%DBConnection{pool_ref: pool_ref}) do
     error = DBConnection.ConnectionError.exception("Selecto could not undo a read")
@@ -821,7 +819,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   @encoding_column "CAST(pg_catalog.pg_client_encoding() AS pg_catalog.text) AS selecto_guard_encoding"
 
-  # The session's client_encoding (R65), from the value the server reports to
+  # The session's client_encoding, from the value the server reports to
   # the driver: Postgrex keeps ParameterStatus current through SET, RESET,
   # ROLLBACK and reconnect, so this costs no round trip. A connection that does
   # not expose it (a custom module, an Ecto repository whose connection cannot
@@ -1003,7 +1001,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  # R55 as narrowed on 2026-11-20: a generated read is READ ONLY only inside
+  # A generated read is READ ONLY only inside
   # the transaction its deadline needs (framed_read/6), and `config
   # :selecto_db_postgresql, read_only_reads: false` turns that off too. A read
   # that locks rows cannot be READ ONLY.
@@ -1056,7 +1054,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     do: Map.put(plan.db_context, :timeout, Map.get(plan, :context_timeout))
 
   # The server deadline of a read (statement_timeout), sent only when one was
-  # asked for (user ruling 2026-11-20): the caller's `:timeout`, or every read
+  # asked for: the caller's `:timeout`, or every read
   # under `config :selecto_db_postgresql, read_deadline: :always`. Selecto's
   # own default arrives marked (`selecto_default_timeout: true`) and is then
   # left to the driver's timeout (client_cut/1).
@@ -1142,7 +1140,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # The statements Selecto runs around a read or write (a read's opening, its
   # deadline put back, a write's facts) go through the same traced driver call
   # as the statement itself; their result columns carry the `selecto_guard_`
-  # tag (R22), so a certification harness can recognise exactly these receipts.
+  # tag, so a certification harness can recognise exactly these receipts.
   defp guard_statement(connection, sql, params),
     do: guard_statement_run(connection, sql, params)
 
@@ -3421,8 +3419,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # connection pooler (PgBouncer before 1.21, or without
   # max_prepared_statements) cannot use them, so turn it off there.
   #
-  # R63 (never named) was withdrawn by the user ruling of 2026-11-20: its one
-  # threat, server code swapping a named statement, is out of scope.
+  # Server code swapping a named statement is outside the host/database-owner
+  # threat model.
   def statement_cache_opts(statement, params, opts) do
     slots = statement_cache_slots()
 
@@ -4140,7 +4138,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # A checked-out connection inside the caller's transaction: the write runs
   # under its own savepoint, so a refusal after its DML (a post-image
   # violation) undoes that DML even when the caller ignores the error and
-  # commits (w3exrev16 item 18). An idle checked-out connection gets a
+  # commits. An idle checked-out connection gets a
   # managed transaction.
   defp with_postgres_transaction(%DBConnection{} = connection, opts, fun) do
     if DBConnection.status(connection) != :idle do
@@ -4162,7 +4160,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     {:error, write_error(:transaction_failed, {:invalid_connection, connection})}
   end
 
-  # R23: a refused statement that cannot be rolled back. PostgreSQL has
+  # a refused statement that cannot be rolled back. PostgreSQL has
   # aborted the transaction holding it, or it is out of reach; the session
   # cannot be trusted either way, and the refusal says so.
   defp broken_connection do
@@ -4177,7 +4175,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     )
   end
 
-  # The first error stands (R66): a deadlock keeps its SQLSTATE. It says the
+  # The first error stands: a deadlock keeps its SQLSTATE. It says the
   # connection is broken too, and a refusal that had no error of its own is
   # that alone.
   defp broken({:error, %Error{details: details} = error}) do
@@ -4200,7 +4198,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @doc false
-  # R70: a write reported failed must not stay in the host's transaction. A
+  # a write reported failed must not stay in the host's transaction. A
   # failed RELEASE goes back to the savepoint like any other failed write; if
   # that fails too, the transaction is marked broken.
   def with_savepoint(query, fun) do

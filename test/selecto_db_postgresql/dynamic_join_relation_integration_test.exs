@@ -2,7 +2,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
   alias Selecto.Advanced.CTE
   # An ad-hoc join's table and a subquery join's tables are relations of the
   # read like the domain's own: resolved against the reset search_path, pinned,
-  # and refused where the host's path would read another one (R23b, R59).
+  # and refused where the host's path would read another one.
   use ExUnit.Case, async: false
 
   alias SelectoDBPostgreSQL.Adapter
@@ -329,7 +329,7 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
     assert {:error, :cte_name_collision, [reviews]} = rows(Selecto.execute(shadowed))
     assert reviews == ctx.reviews
 
-    # A target declaring no schema takes its origin's declared root (R59).
+    # A target declaring no schema takes its origin's declared root.
     assert rows(Selecto.execute(liked_products(ctx, ctx.alt) |> Selecto.select(["name"]))) ==
              [["alt-a"]]
   end
