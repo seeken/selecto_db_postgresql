@@ -11,6 +11,19 @@ import git_credential_readonly
 
 
 class Boundaries(unittest.TestCase):
+    def test_dialyzer_accepts_only_clean_or_single_reviewed_opaque_filter(self):
+        for errors, skipped in [(0, 0), (1, 1)]:
+            text = f"Total errors: {errors}, Skipped: {skipped}, Unnecessary Skips: 0\n"
+            self.assertEqual(dict(errors=errors, skipped=skipped, unnecessary_skips=0),
+                             evidence.summary("dialyzer", text)["dialyzer"])
+        for text in ["", "Total errors: 1, Skipped: 0, Unnecessary Skips: 0",
+                     "Total errors: 2, Skipped: 1, Unnecessary Skips: 0",
+                     "Total errors: 2, Skipped: 2, Unnecessary Skips: 0",
+                     "Total errors: 0, Skipped: 0, Unnecessary Skips: 1",
+                     "Total errors: 1, Skipped: 1, Unnecessary Skips: 0\n" * 2]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                evidence.summary("dialyzer", text)
+
     def test_credentials_are_get_only_exact_core_https_and_selected(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
