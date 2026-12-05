@@ -228,6 +228,45 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
     assert_string_identity_sync(c, true)
   end
 
+  test "decimal identities do not round into an integer row", %{connection: c} do
+    assert_non_string_identity_mismatch(c, "integer", "2", :decimal, Decimal.new("1.6"))
+  end
+
+  test "datetime identities do not discard time to match a date row", %{connection: c} do
+    assert_non_string_identity_mismatch(
+      c,
+      "date",
+      "'2026-12-04'",
+      :datetime,
+      ~N[2026-12-04 12:34:56]
+    )
+  end
+
+  test "float identities do not narrow into a real row", %{connection: c} do
+    assert_non_string_identity_mismatch(c, "real", "1", :float, 1.00000001)
+  end
+
+  test "integer identities outside int4 range remain unmatched", %{connection: c} do
+    assert_non_string_identity_mismatch(c, "integer", "2", :integer, 3_000_000_000)
+  end
+
+  defp assert_non_string_identity_mismatch(c, column_type, stored, type, identity) do
+    for sql <- [
+          "CREATE TEMP TABLE plain_numbers (code #{column_type} PRIMARY KEY, tenant text, note text)",
+          "INSERT INTO plain_numbers VALUES (#{stored}, 'TENANT', 'before')"
+        ] do
+      assert {:ok, _} = Adapter.execute(c, sql, [], [])
+    end
+
+    graph = sync_update_graph("pg_temp.plain_numbers", type, identity, true)
+
+    assert {:error, %{type: :cardinality_mismatch}} = Adapter.execute_write_unsafe(c, graph)
+
+    # The unmatched source must roll back missing-row cleanup as well.
+    assert {:ok, %{rows: [["before"]]}} =
+             Adapter.execute(c, "SELECT note FROM plain_numbers", [], [])
+  end
+
   defp assert_string_identity_sync(c, delete_missing?) do
     for sql <- [
           "CREATE TEMP TABLE plain_chars (code char(3) PRIMARY KEY, tenant text, note text)",

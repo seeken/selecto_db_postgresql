@@ -89,12 +89,17 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
         Enum.map_join(identity_fields, " AND ", fn field ->
           source = "source.#{quote_identifier(field)}"
 
-          # Types come only from the executing connection's catalog walk.
+          # Only portable text needs the catalog type to preserve native string
+          # equality. Casting other portable types can narrow the identity.
           # A connection-free preview retains its portable source types.
           source =
-            case Keyword.get(opts, :merge_identity_types, %{}) do
-              %{^field => type} -> "CAST(#{source} AS #{type})"
-              _ -> source
+            case {fetch_value(node.field_types, field),
+                  Map.fetch(Keyword.get(opts, :merge_identity_types, %{}), field)} do
+              {portable, {:ok, type}} when portable in [:string, "string", :text, "text"] ->
+                "CAST(#{source} AS #{type})"
+
+              _ ->
+                source
             end
 
           "target.#{quote_identifier(field)} = #{source}"
