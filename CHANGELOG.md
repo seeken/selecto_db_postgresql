@@ -43,7 +43,11 @@ Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-
   catalog base type only for string (S) and enum (E) categories, preserving citext,
   enum, `char(n)` and text-domain equality. Other categories retain portable text
   and refuse incompatible comparisons. The truncating `name` type also keeps the
-  text operand despite its S category. Casts apply no column typmods or domain
+  text operand despite its S category. `uuid` (category U) is also cast, since
+  text to uuid is lossless. Because identities never narrow, a `:float` identity
+  on a `real` column matches only values exactly representable in both types.
+  Missing-row cleanup compares the identities rows returned from the column and
+  applies no portable cast to them. Casts apply no column typmods or domain
   constraints; `format_type(oid, -1)` avoids implying `char(1)` for `char(n)`.
   Execution reads catalog facts once per node needing string identity typing,
   including on DBConnection connections; non-string nodes need no catalog query.

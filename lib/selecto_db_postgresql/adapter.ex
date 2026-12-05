@@ -2254,9 +2254,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
         if Enum.all?(node.identity_fields, &Map.has_key?(facts.column_types, to_string(&1))) do
           # PostgreSQL's name is category S too, but its cast truncates. Its
           # native name = text operator compares the complete source instead.
+          # uuid is category U, but text-to-uuid is lossless, so a string
+          # identity keeps native uuid equality rather than refusing.
           types =
             for {field, %{sql: type, category: category, name?: false}} <- facts.column_types,
-                category in ["S", "E"],
+                category in ["S", "E"] or type == "uuid",
                 into: %{},
                 do: {field, type}
 
@@ -2296,7 +2298,14 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp execute_graph_cleanup(_connection, nil, _opts), do: {:ok, 0}
 
   defp execute_graph_cleanup(connection, command, opts) do
-    case execute_write_command(connection, command, opts) do
+    # Cleanup compares the identities the rows just returned from the column
+    # itself, so they cannot narrow. Casting them to the declared portable type
+    # would refuse a stored value of a different type (numeric vs :integer).
+    case execute_write_command(
+           connection,
+           command,
+           Keyword.delete(opts, :identity_parameter_casts)
+         ) do
       {:ok, result} -> {:ok, result.affected_rows}
       {:error, _} = error -> error
     end

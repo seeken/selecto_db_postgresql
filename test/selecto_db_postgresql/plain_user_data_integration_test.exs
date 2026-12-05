@@ -321,6 +321,36 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
         assert_identity_mismatch(c, "name", stored, :string, String.duplicate("a", 70), opts)
       end
 
+      test "string identities keep lossless native uuid equality", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_sync_cleanup(
+          c,
+          "uuid",
+          ["'0a1b2c3d-0000-4000-8000-00000000000a'", "'0a1b2c3d-0000-4000-8000-00000000000b'"],
+          :string,
+          "0A1B2C3D-0000-4000-8000-00000000000A",
+          [["0a1b2c3d-0000-4000-8000-00000000000a", "after"]],
+          opts
+        )
+      end
+
+      test "missing-row cleanup compares stored identities of a wider column type", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_sync_cleanup(
+          c,
+          "numeric",
+          ["2", "3"],
+          :integer,
+          2,
+          [["2", "after"]],
+          opts
+        )
+      end
+
       test "string identities do not take native inet equality", %{
         connection: c,
         graph_opts: opts
@@ -493,6 +523,34 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
     # On MERGE a mismatch rolls back missing-row cleanup. The fallback refuses
     # before cleanup. Both paths also roll back the earlier graph node above.
+  end
+
+  defp assert_identity_sync_cleanup(c, column_type, stored, type, identity, expected, opts) do
+    values = Enum.map_join(stored, ", ", &"(#{&1}, 'TENANT', 'before')")
+
+    for sql <- [
+          "CREATE TEMP TABLE plain_cleanup (code #{column_type} PRIMARY KEY, tenant text, note text)",
+          "INSERT INTO plain_cleanup VALUES #{values}"
+        ] do
+      assert {:ok, _} = Adapter.execute(c, sql, [], [])
+    end
+
+    graph = sync_update_graph("pg_temp.plain_cleanup", type, identity, true)
+    {:ok, native_major} = Adapter.server_version_major(c)
+    major = Keyword.get(opts, :server_version_major, native_major)
+
+    assert {:ok, result} = Adapter.execute_write_unsafe(c, graph, opts)
+
+    assert result.metadata.node_strategies["identity"] ==
+             if(major >= 17, do: :merge, else: :ordered_fallback)
+
+    assert {:ok, %{rows: ^expected}} =
+             Adapter.execute(
+               c,
+               "SELECT code::text, note FROM plain_cleanup ORDER BY code",
+               [],
+               []
+             )
   end
 
   defp assert_string_identity_sync(c, delete_missing?, opts) do
