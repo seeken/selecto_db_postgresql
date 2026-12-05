@@ -395,7 +395,8 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
 
     clauses ++
       [
-        "WHEN MATCHED AND #{ownership} THEN UPDATE SET #{set}",
+        "WHEN MATCHED AND source.#{quote_identifier(@existing_column)} AND #{ownership} " <>
+          "THEN UPDATE SET #{set}",
         "WHEN MATCHED THEN DO NOTHING"
       ]
   end

@@ -15,6 +15,19 @@ defmodule SelectoDBPostgreSQL.Adapter do
   Perl contract. Raw `execute/4` and `stream/4` reject any `prefix:` option: raw
   text has no Selecto relation context. Prefix routing never changes search_path.
 
+  ## Write graph previews
+
+  PostgreSQL 17+ sync graphs can execute as MERGE. For identities declared
+  `:string` or `:text`, execution casts the source identity in `ON` to the
+  column's catalog base type, preserving native equality for citext, enums,
+  `char(n)` and text domains. Other portable identity types remain uncast in
+  `ON`; column typmods and domain constraints are not applied by these casts.
+
+  Connection-free graph previews know only portable field types and emit those
+  source types without the catalog identity casts. Execution resolves the base
+  types on its checked-out connection; previews do not query the catalog to
+  discover them. A preview's MERGE `ON` SQL can therefore differ from execution.
+
   ## Reads
 
   A read Selecto generated runs as one statement on an idle connection: no

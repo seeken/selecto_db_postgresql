@@ -36,9 +36,19 @@ Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-
 
 ### Added and changed
 
-- Foreign-key guards and candidate lookups use plain SQL equality. MERGE identity
-  comparisons also cast the source identity to the target column's catalog base
-  type, preserving citext equality when its portable field type is `:string`.
+- Foreign-key guards and candidate lookups use plain SQL equality. PostgreSQL
+  17+ MERGE casts only portable `:string`/`:text` source identities in `ON` to
+  the target column's catalog base type, preserving citext, enum, `char(n)` and
+  text-domain equality without column typmods or domain constraints. Base names
+  use `format_type(oid, -1)` so `char(n)` comparisons do not imply `char(1)`.
+  Numeric and temporal identities keep their portable source types in `ON`
+  rather than narrowing to the column type. Connection-free graph previews
+  retain portable types and omit execution's catalog identity casts.
+- MERGE updates only source rows marked as existing. An insert identity that
+  matches a stored row is unapplied and causes a cardinality mismatch even in
+  mixed update/insert sync nodes; the graph rolls back. PostgreSQL 14-16's
+  ordered fallback keeps INSERT semantics and reports the native unique
+  constraint for that collision, also rolling back the graph.
 
 - Database context for row-level security: a bound role and settings applied
   transaction-locally, first-use role admission, tenant binding and verification

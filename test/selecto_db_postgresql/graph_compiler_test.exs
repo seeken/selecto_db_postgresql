@@ -21,7 +21,7 @@ defmodule SelectoDBPostgreSQL.GraphCompilerTest do
     assert merge.text =~ "$1::text, $2::bool, $3::int8"
     refute merge.text =~ "pg_catalog."
     refute merge.text =~ "OPERATOR("
-    assert merge.text =~ "WHEN MATCHED AND"
+    assert merge.text =~ ~s|WHEN MATCHED AND source."__selecto_existing" AND|
     assert merge.text =~ "WHEN NOT MATCHED"
     assert merge.text =~ "WHEN NOT MATCHED BY SOURCE"
     assert merge.text =~ "merge_action()"

@@ -192,9 +192,10 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
     assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
              Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
 
-    # An insert carrying an existing identity must match rather than taking
-    # the NOT MATCHED branch and raising a duplicate-key error. With no
-    # update clause, MERGE reports the unapplied source row as a mismatch.
+    # On PostgreSQL 17+, an insert carrying an existing identity matches ON
+    # but cannot take the UPDATE clause, so MERGE reports an unapplied-row
+    # mismatch. PostgreSQL 14-16's ordered INSERT raises the unique constraint.
+    # Both paths roll back the entire graph.
     insert = %{
       insert
       | assignments: [
@@ -248,6 +249,97 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
   test "integer identities outside int4 range remain unmatched", %{connection: c} do
     assert_non_string_identity_mismatch(c, "integer", "2", :integer, 3_000_000_000)
+  end
+
+  test "mixed sync rejects an insert matching a case variant of an existing citext identity", %{
+    connection: c
+  } do
+    assert_mixed_insert_mismatch(c, "PARENT")
+  end
+
+  test "mixed sync rejects an insert matching the exact existing citext identity", %{
+    connection: c
+  } do
+    assert_mixed_insert_mismatch(c, "Parent")
+  end
+
+  defp assert_mixed_insert_mismatch(c, insert_code) do
+    for sql <- [
+          "ALTER TABLE plain_parents ADD COLUMN extra text",
+          "UPDATE plain_parents SET extra = 'keep'",
+          "INSERT INTO plain_parents VALUES ('Other', 'Tenant', 'o', 'okeep')"
+        ] do
+      assert {:ok, _} = Adapter.execute(c, sql, [], [])
+    end
+
+    ownership = {:eq, {:field, :tenant}, {:literal, "TENANT"}}
+
+    {:ok, update} =
+      Command.new(%{
+        operation: :update,
+        relation: "pg_temp.plain_parents",
+        assignments: [
+          %{field: :note, value: {:literal, "upd"}},
+          %{field: :extra, value: {:literal, "upd-extra"}}
+        ],
+        predicate: {:and, [ownership, {:eq, {:field, :code}, {:literal, "Other"}}]},
+        returning: [:code, :note],
+        expected_cardinality: {:exactly, 1}
+      })
+
+    {:ok, insert} =
+      Command.new(%{
+        operation: :insert,
+        relation: "pg_temp.plain_parents",
+        assignments: [
+          %{field: :code, value: {:literal, insert_code}},
+          %{field: :tenant, value: {:literal, "TENANT"}},
+          %{field: :note, value: {:literal, "hijack"}}
+        ],
+        returning: [:code, :note],
+        expected_cardinality: {:exactly, 1}
+      })
+
+    node = %Node{
+      id: "parents",
+      path: [],
+      relation: "pg_temp.plain_parents",
+      strategy: :sync,
+      identity_fields: [:code],
+      field_types: %{code: :string, tenant: :string, note: :string, extra: :string},
+      sync_predicate: ownership,
+      delete_missing?: true,
+      rows: [
+        %Row{id: "0", path: [0], command: update, metadata: %{identity: %{code: "Other"}}},
+        %Row{id: "1", path: [1], command: insert, metadata: %{identity: %{code: insert_code}}}
+      ]
+    }
+
+    {:ok, graph} = Graph.new([node], {"parents", "0"})
+    {:ok, major} = Adapter.server_version_major(c)
+
+    # Exercise the 14-16 ordered dispatch on this server as well as native MERGE.
+    # Ordered INSERT reports the unique constraint; MERGE reports an unapplied row.
+    for server_major <- [14, 15, 16, major] do
+      assert {:error, error} =
+               Adapter.execute_write_unsafe(c, graph, server_version_major: server_major)
+
+      if server_major >= 17 do
+        assert error.type == :cardinality_mismatch
+        assert error.details.actual_row_ids == ["0"]
+        assert error.details.expected_row_ids == ["0", "1"]
+      else
+        assert error.type == :native_constraint_violation
+      end
+
+      assert {:ok, %{rows: [["Other", "o", "okeep"], ["Parent", "before", "keep"]]}} =
+               Adapter.execute(
+                 c,
+                 "SELECT code, note, extra FROM plain_parents ORDER BY code",
+                 [],
+                 []
+               )
+    end
   end
 
   defp assert_non_string_identity_mismatch(c, column_type, stored, type, identity) do
