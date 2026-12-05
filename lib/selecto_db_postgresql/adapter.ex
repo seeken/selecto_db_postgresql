@@ -17,16 +17,25 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   ## Write graph previews
 
-  PostgreSQL 17+ sync graphs can execute as MERGE. For identities declared
-  `:string` or `:text`, execution casts the source identity in `ON` to the
-  column's catalog base type, preserving native equality for citext, enums,
-  `char(n)` and text domains. Other portable identity types remain uncast in
-  `ON`; column typmods and domain constraints are not applied by these casts.
+  PostgreSQL 17+ sync graphs can execute as MERGE. On both MERGE and the ordered
+  fallback, identity parameters use their portable types, so comparisons never
+  narrow numeric or temporal identities to the column type. For identities
+  declared `:string` or `:text`, execution additionally casts the source identity
+  to the column's catalog base type only for category S (string) or E (enum).
+  This preserves native equality for citext, enums, `char(n)` and text domains
+  without applying column typmods or domain constraints. Other catalog categories
+  retain the portable text operand and refuse incompatible comparisons. The
+  truncating `name` type also keeps the text operand despite its S category.
+
+  Ordinary DBConnection writes use ParameterDescription without catalog SQL.
+  Sync nodes with string identities need the catalog category and base type to
+  choose native string equality; execution reads them once per node on its
+  checked-out connection and reuses them for fallback rows and cleanup. Sync
+  nodes with only non-string identities need no such query.
 
   Connection-free graph previews know only portable field types and emit those
-  source types without the catalog identity casts. Execution resolves the base
-  types on its checked-out connection; previews do not query the catalog to
-  discover them. A preview's MERGE `ON` SQL can therefore differ from execution.
+  source types without the catalog identity casts. Previews do not query the
+  catalog; their identity comparison SQL can therefore differ from execution.
 
   ## Reads
 
@@ -2217,32 +2226,52 @@ defmodule SelectoDBPostgreSQL.Adapter do
     do: Map.new(results, fn {row_id, result} -> {{node_id, row_id}, result} end)
 
   defp execute_graph_node(connection, node, server_major, opts) do
-    if GraphCompiler.merge_eligible?(node, server_major) do
-      with {:ok, merge_opts} <- merge_options(connection, node, opts),
-           {:ok, statement} <- GraphCompiler.compile_merge(node, merge_opts),
-           {:ok, query_result} <-
-             execute_statement(connection, statement.text, statement.params, opts),
-           {:ok, {results, affected_rows}} <- GraphCompiler.merge_results(node, query_result) do
-        {:ok, results, affected_rows, :merge}
+    with {:ok, opts} <- graph_identity_options(connection, node, opts) do
+      if GraphCompiler.merge_eligible?(node, server_major) do
+        with {:ok, statement} <- GraphCompiler.compile_merge(node, opts),
+             {:ok, query_result} <-
+               execute_statement(connection, statement.text, statement.params, opts),
+             {:ok, {results, affected_rows}} <- GraphCompiler.merge_results(node, query_result) do
+          {:ok, results, affected_rows, :merge}
+        else
+          {:error, %Error{} = error} -> {:error, error}
+          {:error, reason} -> {:error, write_error(:execution_failed, reason)}
+        end
       else
-        {:error, %Error{} = error} -> {:error, error}
-        {:error, reason} -> {:error, write_error(:execution_failed, reason)}
+        execute_graph_node_fallback(connection, node, GraphCompiler.fallback_options(node, opts))
       end
-    else
-      execute_graph_node_fallback(connection, node, opts)
     end
   end
 
-  defp merge_options(connection, node, opts) do
-    with {:ok, facts} <- write_facts(connection, hd(node.rows).command, opts) do
-      if Enum.all?(node.identity_fields, &Map.has_key?(facts.column_types, to_string(&1))) do
-        {:ok, Keyword.put(opts, :merge_identity_types, facts.column_types)}
-      else
-        {:error,
-         Error.new(:invalid_graph, "MERGE identity columns are missing from the relation")}
+  # Unlike ordinary DBConnection writes, sync identity comparisons need catalog
+  # facts: ParameterDescription gives the inferred parameter type, not whether a
+  # column has string/enum equality. Read once per node, on either execution path,
+  # and reuse the result for every fallback row and its cleanup. Numeric/temporal
+  # identities need only their portable types and incur no catalog query.
+  defp graph_identity_options(connection, %{strategy: :sync, rows: [row | _]} = node, opts) do
+    if GraphCompiler.needs_identity_catalog?(node) do
+      with {:ok, facts} <- write_facts(connection, row.command, opts) do
+        if Enum.all?(node.identity_fields, &Map.has_key?(facts.column_types, to_string(&1))) do
+          # PostgreSQL's name is category S too, but its cast truncates. Its
+          # native name = text operator compares the complete source instead.
+          types =
+            for {field, %{sql: type, category: category, name?: false}} <- facts.column_types,
+                category in ["S", "E"],
+                into: %{},
+                do: {field, type}
+
+          {:ok, Keyword.put(opts, :merge_identity_types, types)}
+        else
+          {:error,
+           Error.new(:invalid_graph, "sync identity columns are missing from the relation")}
+        end
       end
+    else
+      {:ok, Keyword.put(opts, :merge_identity_types, %{})}
     end
   end
+
+  defp graph_identity_options(_connection, _node, opts), do: {:ok, opts}
 
   defp execute_graph_node_fallback(connection, node, opts) do
     with {:ok, row_results, affected_rows} <- execute_graph_rows(connection, node.rows, opts),
@@ -2348,9 +2377,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # transaction's isolation level (a guarded write needs READ COMMITTED) and
   # the written relation's uuid columns
   # (a domain over uuid included), whose text values bind as the driver
-  # encodes a uuid. MERGE also needs the resolved base types for identity
-  # comparisons: portable :string alone loses citext equality. Resolve domains
-  # to their base types and format with typmod -1: this preserves unmodified
+  # encodes a uuid. Sync graphs also need the resolved base types and categories
+  # for identity comparisons: portable :string alone loses citext equality.
+  # Only string (S) and enum (E) categories admit a source string identity cast;
+  # name retains text to avoid truncation. Resolve domains to their base types
+  # and format with typmod -1: this preserves unmodified
   # bpchar/bit names instead of implying char(1)/bit(1). Comparisons apply no
   # column typmods or domain constraints. The relation resolves as the write names it.
   @write_facts_sql """
@@ -2369,7 +2400,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
          ARRAY(SELECT w.attname FROM walk w
                WHERE w.typid OPERATOR(pg_catalog.=) CAST('pg_catalog.uuid' AS pg_catalog.regtype))
            AS selecto_guard_uuid_columns,
-         ARRAY(SELECT ARRAY[w.attname, pg_catalog.format_type(w.typid, -1)]
+         ARRAY(SELECT ARRAY[w.attname, pg_catalog.format_type(w.typid, -1),
+                            CAST(t.typcategory AS pg_catalog.text),
+                            CAST(w.typid OPERATOR(pg_catalog.=)
+                                 CAST('pg_catalog.name' AS pg_catalog.regtype) AS pg_catalog.text)]
                FROM walk w JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) w.typid
                WHERE t.typtype OPERATOR(pg_catalog.<>) 'd') AS selecto_guard_column_types
   """
@@ -2387,7 +2421,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
          %{
            isolation: isolation,
            uuid_columns: List.wrap(uuid_columns),
-           column_types: Map.new(column_types, fn [name, type] -> {name, type} end)
+           column_types:
+             Map.new(column_types, fn [name, type, category, name_type] ->
+               {name, %{sql: type, category: category, name?: name_type == "true"}}
+             end)
          }}
 
       {:ok, %{rows: [[encoding, _isolation, _uuid_columns, _column_types]]}}

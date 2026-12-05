@@ -55,6 +55,33 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
 
   def merge_eligible?(_node, _server_major), do: false
 
+  @doc false
+  def needs_identity_catalog?(node) do
+    Enum.any?(node.identity_fields, fn field ->
+      fetch_value(node.field_types, field) in [:string, "string", :text, "text"]
+    end)
+  end
+
+  @doc false
+  def fallback_options(%Node{strategy: :sync} = node, opts) do
+    casts =
+      Map.new(node.identity_fields, fn field ->
+        portable = WriteCompiler.portable_cast(fetch_value(node.field_types, field))
+        catalog = Map.get(Keyword.get(opts, :merge_identity_types, %{}), to_string(field))
+
+        cast =
+          if portable == "::text" and not is_nil(catalog),
+            do: portable <> "::" <> catalog,
+            else: portable
+
+        {to_string(field), cast}
+      end)
+
+    Keyword.put(opts, :identity_parameter_casts, casts)
+  end
+
+  def fallback_options(_node, opts), do: opts
+
   @spec compile_merge(Node.t(), keyword()) ::
           {:ok, %{text: String.t(), params: [term()], metadata: map()}}
           | {:error, Error.t()}
@@ -192,7 +219,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
       end
     else
       with {:ok, commands} <- fallback_commands(node, results),
-           {:ok, statements} <- compile_commands(commands, opts) do
+           {:ok, statements} <- compile_commands(commands, fallback_options(node, opts)) do
         {:ok, statements, false}
       end
     end
@@ -272,7 +299,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
       Enum.uniq(Enum.map(node.identity_fields, &to_string/1) ++ all_assignment_fields(node.rows))
 
     Enum.all?(fields, fn field ->
-      not is_nil(postgres_cast(fetch_value(node.field_types, field)))
+      not is_nil(WriteCompiler.portable_cast(fetch_value(node.field_types, field)))
     end)
   end
 
@@ -329,7 +356,9 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
   end
 
   defp cast_source_parameter(%{params: [], text: text}, _type), do: text
-  defp cast_source_parameter(compiled, type), do: compiled.text <> postgres_cast(type)
+
+  defp cast_source_parameter(compiled, type),
+    do: compiled.text <> WriteCompiler.portable_cast(type)
 
   defp normalize_source_value({kind, _} = value) when kind in [:literal, :context, :field],
     do: value
@@ -363,27 +392,6 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
     end)
     |> Enum.uniq()
   end
-
-  defp postgres_cast(type) when type in [:integer, "integer"], do: "::int8"
-  defp postgres_cast(type) when type in [:float, "float"], do: "::float8"
-  defp postgres_cast(type) when type in [:decimal, "decimal"], do: "::numeric"
-
-  defp postgres_cast(type) when type in [:string, "string", :text, "text"],
-    do: "::text"
-
-  defp postgres_cast(type) when type in [:boolean, "boolean"], do: "::bool"
-  defp postgres_cast(type) when type in [:date, "date"], do: "::date"
-
-  defp postgres_cast(type)
-       when type in [:datetime, "datetime", :naive_datetime, "naive_datetime"],
-       do: "::timestamp"
-
-  defp postgres_cast(type) when type in [:utc_datetime, "utc_datetime"],
-    do: "::timestamptz"
-
-  defp postgres_cast(type) when type in [:uuid, "uuid"], do: "::uuid"
-  defp postgres_cast(type) when type in [:binary, "binary"], do: "::bytea"
-  defp postgres_cast(_type), do: nil
 
   defp add_update_clause(clauses, [], _fields, _ownership), do: clauses
 

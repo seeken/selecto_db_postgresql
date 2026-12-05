@@ -1,9 +1,11 @@
+Code.require_file("../support/wire_trace.exs", __DIR__)
+
 defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
   use ExUnit.Case, async: false
 
   alias Selecto.Write.{CandidateRequest, CandidateState, Command, Graph}
   alias Selecto.Write.Graph.{Node, Row}
-  alias SelectoDBPostgreSQL.Adapter
+  alias SelectoDBPostgreSQL.{Adapter, WireTrace}
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
 
   @moduletag :postgres
@@ -130,140 +132,212 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
              end)
   end
 
-  test "sync MERGE matches citext identities before update, insert and missing-row cleanup", %{
-    connection: c
-  } do
-    {:ok, major} = Adapter.server_version_major(c)
+  for path <- [:native, :fallback] do
+    describe "#{path} graph identity comparisons" do
+      @describetag graph_path: path
 
-    assert {:ok, _} =
-             Adapter.execute(
-               c,
-               "INSERT INTO plain_parents VALUES ('Stale', 'Tenant', 'remove')",
-               [],
-               []
-             )
+      setup %{connection: c} do
+        {:ok, native_major} = Adapter.server_version_major(c)
+        opts = if unquote(path) == :fallback, do: [server_version_major: 16], else: []
+        %{graph_opts: opts, graph_major: Keyword.get(opts, :server_version_major, native_major)}
+      end
 
-    ownership = {:eq, {:field, :tenant}, {:literal, "TENANT"}}
+      test "sync MERGE matches citext identities before update, insert and missing-row cleanup",
+           %{
+             connection: c,
+             graph_opts: opts,
+             graph_major: major
+           } do
+        assert {:ok, _} =
+                 Adapter.execute(
+                   c,
+                   "INSERT INTO plain_parents VALUES ('Stale', 'Tenant', 'remove')",
+                   [],
+                   []
+                 )
 
-    {:ok, update} =
-      Command.new(%{
-        operation: :update,
-        relation: "pg_temp.plain_parents",
-        assignments: [%{field: :note, value: {:literal, "after"}}],
-        predicate: {:and, [ownership, {:eq, {:field, :code}, {:literal, "PARENT"}}]},
-        returning: [:code, :note],
-        expected_cardinality: {:exactly, 1}
-      })
+        ownership = {:eq, {:field, :tenant}, {:literal, "TENANT"}}
 
-    {:ok, insert} =
-      Command.new(%{
-        operation: :insert,
-        relation: "pg_temp.plain_parents",
-        assignments: [
-          %{field: :code, value: {:literal, "New"}},
-          %{field: :tenant, value: {:literal, "TENANT"}},
-          %{field: :note, value: {:literal, "inserted"}}
-        ],
-        returning: [:code, :note],
-        expected_cardinality: {:exactly, 1}
-      })
+        {:ok, update} =
+          Command.new(%{
+            operation: :update,
+            relation: "pg_temp.plain_parents",
+            assignments: [%{field: :note, value: {:literal, "after"}}],
+            predicate: {:and, [ownership, {:eq, {:field, :code}, {:literal, "PARENT"}}]},
+            returning: [:code, :note],
+            expected_cardinality: {:exactly, 1}
+          })
 
-    node = %Node{
-      id: "parents",
-      path: [],
-      relation: "pg_temp.plain_parents",
-      strategy: :sync,
-      identity_fields: [:code],
-      field_types: %{code: :string, tenant: :string, note: :string},
-      sync_predicate: ownership,
-      delete_missing?: true,
-      rows: [
-        %Row{id: "0", path: [0], command: update, metadata: %{identity: %{code: "PARENT"}}},
-        %Row{id: "1", path: [1], command: insert, metadata: %{identity: %{code: "New"}}}
-      ]
-    }
+        {:ok, insert} =
+          Command.new(%{
+            operation: :insert,
+            relation: "pg_temp.plain_parents",
+            assignments: [
+              %{field: :code, value: {:literal, "New"}},
+              %{field: :tenant, value: {:literal, "TENANT"}},
+              %{field: :note, value: {:literal, "inserted"}}
+            ],
+            returning: [:code, :note],
+            expected_cardinality: {:exactly, 1}
+          })
 
-    {:ok, graph} = Graph.new([node], {"parents", "0"})
-    assert {:ok, result} = Adapter.execute_write_unsafe(c, graph)
+        node = %Node{
+          id: "parents",
+          path: [],
+          relation: "pg_temp.plain_parents",
+          strategy: :sync,
+          identity_fields: [:code],
+          field_types: %{code: :string, tenant: :string, note: :string},
+          sync_predicate: ownership,
+          delete_missing?: true,
+          rows: [
+            %Row{id: "0", path: [0], command: update, metadata: %{identity: %{code: "PARENT"}}},
+            %Row{id: "1", path: [1], command: insert, metadata: %{identity: %{code: "New"}}}
+          ]
+        }
 
-    assert result.metadata.node_strategies["parents"] ==
-             if(major >= 17, do: :merge, else: :ordered_fallback)
+        {:ok, graph} = Graph.new([node], {"parents", "0"})
+        assert {:ok, result} = Adapter.execute_write_unsafe(c, graph, opts)
 
-    assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
-             Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
+        assert result.metadata.node_strategies["parents"] ==
+                 if(major >= 17, do: :merge, else: :ordered_fallback)
 
-    # On PostgreSQL 17+, an insert carrying an existing identity matches ON
-    # but cannot take the UPDATE clause, so MERGE reports an unapplied-row
-    # mismatch. PostgreSQL 14-16's ordered INSERT raises the unique constraint.
-    # Both paths roll back the entire graph.
-    insert = %{
-      insert
-      | assignments: [
-          %{field: :code, value: {:literal, "PARENT"}},
-          %{field: :tenant, value: {:literal, "TENANT"}},
-          %{field: :note, value: {:literal, "duplicate"}}
-        ]
-    }
+        assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
+                 Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
 
-    node = %{
-      node
-      | delete_missing?: false,
-        rows: [
-          %Row{id: "0", path: [0], command: insert, metadata: %{identity: %{code: "PARENT"}}}
-        ]
-    }
+        # On PostgreSQL 17+, an insert carrying an existing identity matches ON
+        # but cannot take the UPDATE clause, so MERGE reports an unapplied-row
+        # mismatch. PostgreSQL 14-16's ordered INSERT raises the unique constraint.
+        # Both paths roll back the entire graph.
+        insert = %{
+          insert
+          | assignments: [
+              %{field: :code, value: {:literal, "PARENT"}},
+              %{field: :tenant, value: {:literal, "TENANT"}},
+              %{field: :note, value: {:literal, "duplicate"}}
+            ]
+        }
 
-    {:ok, graph} = Graph.new([node], {"parents", "0"})
-    expected_error = if major >= 17, do: :cardinality_mismatch, else: :native_constraint_violation
-    assert {:error, %{type: ^expected_error}} = Adapter.execute_write_unsafe(c, graph)
+        node = %{
+          node
+          | delete_missing?: false,
+            rows: [
+              %Row{id: "0", path: [0], command: insert, metadata: %{identity: %{code: "PARENT"}}}
+            ]
+        }
 
-    assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
-             Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
+        {:ok, graph} = Graph.new([node], {"parents", "0"})
+
+        expected_error =
+          if major >= 17, do: :cardinality_mismatch, else: :native_constraint_violation
+
+        assert {:error, %{type: ^expected_error}} = Adapter.execute_write_unsafe(c, graph, opts)
+
+        assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
+                 Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
+      end
+
+      test "char(n) sync identities update the full value without cleanup", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_string_identity_sync(c, false, opts)
+      end
+
+      test "char(n) sync identities update the full value with delete-missing", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_string_identity_sync(c, true, opts)
+      end
+
+      test "decimal identities do not round into an integer row", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_mismatch(c, "integer", "2", :decimal, Decimal.new("1.6"), opts)
+      end
+
+      test "datetime identities do not discard time to match a date row", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_mismatch(
+          c,
+          "date",
+          "'2026-12-04'",
+          :datetime,
+          ~N[2026-12-04 12:34:56],
+          opts
+        )
+      end
+
+      test "float identities do not narrow into a real row", %{connection: c, graph_opts: opts} do
+        assert_identity_mismatch(c, "real", "1", :float, 1.00000001, opts)
+      end
+
+      test "integer identities outside int4 range remain unmatched", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_mismatch(c, "integer", "2", :integer, 3_000_000_000, opts)
+      end
+
+      test "mixed sync rejects an insert matching a case variant of an existing citext identity",
+           %{
+             connection: c,
+             graph_opts: opts
+           } do
+        assert_mixed_insert_mismatch(c, "PARENT", opts)
+      end
+
+      test "mixed sync rejects an insert matching the exact existing citext identity", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_mixed_insert_mismatch(c, "Parent", opts)
+      end
+
+      test "string identities do not discard time to match a date row", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_mismatch(
+          c,
+          "date",
+          "'2026-12-04'",
+          :string,
+          "2026-12-04 23:59",
+          opts
+        )
+      end
+
+      test "string identities do not round into a real row", %{connection: c, graph_opts: opts} do
+        assert_identity_mismatch(c, "real", "1", :string, "1.00000001", opts)
+      end
+
+      test "string identities do not truncate to a name row", %{connection: c, graph_opts: opts} do
+        stored = "'" <> String.duplicate("a", 63) <> "'"
+        assert_identity_mismatch(c, "name", stored, :string, String.duplicate("a", 70), opts)
+      end
+
+      test "string identities do not take native inet equality", %{
+        connection: c,
+        graph_opts: opts
+      } do
+        assert_identity_mismatch(
+          c,
+          "inet",
+          "'192.0.2.1'",
+          :string,
+          "192.0.2.1/32",
+          opts
+        )
+      end
+    end
   end
 
-  test "char(n) sync identities update the full value without cleanup", %{connection: c} do
-    assert_string_identity_sync(c, false)
-  end
-
-  test "char(n) sync identities update the full value with delete-missing", %{connection: c} do
-    assert_string_identity_sync(c, true)
-  end
-
-  test "decimal identities do not round into an integer row", %{connection: c} do
-    assert_non_string_identity_mismatch(c, "integer", "2", :decimal, Decimal.new("1.6"))
-  end
-
-  test "datetime identities do not discard time to match a date row", %{connection: c} do
-    assert_non_string_identity_mismatch(
-      c,
-      "date",
-      "'2026-12-04'",
-      :datetime,
-      ~N[2026-12-04 12:34:56]
-    )
-  end
-
-  test "float identities do not narrow into a real row", %{connection: c} do
-    assert_non_string_identity_mismatch(c, "real", "1", :float, 1.00000001)
-  end
-
-  test "integer identities outside int4 range remain unmatched", %{connection: c} do
-    assert_non_string_identity_mismatch(c, "integer", "2", :integer, 3_000_000_000)
-  end
-
-  test "mixed sync rejects an insert matching a case variant of an existing citext identity", %{
-    connection: c
-  } do
-    assert_mixed_insert_mismatch(c, "PARENT")
-  end
-
-  test "mixed sync rejects an insert matching the exact existing citext identity", %{
-    connection: c
-  } do
-    assert_mixed_insert_mismatch(c, "Parent")
-  end
-
-  defp assert_mixed_insert_mismatch(c, insert_code) do
+  defp assert_mixed_insert_mismatch(c, insert_code, opts) do
     for sql <- [
           "ALTER TABLE plain_parents ADD COLUMN extra text",
           "UPDATE plain_parents SET extra = 'keep'",
@@ -320,9 +394,14 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
     # Exercise the 14-16 ordered dispatch on this server as well as native MERGE.
     # Ordered INSERT reports the unique constraint; MERGE reports an unapplied row.
-    for server_major <- [14, 15, 16, major] do
-      assert {:error, error} =
-               Adapter.execute_write_unsafe(c, graph, server_version_major: server_major)
+    for server_major <- Enum.uniq([14, 15, 16, Keyword.get(opts, :server_version_major, major)]) do
+      {result, queries} =
+        WireTrace.calls(fn ->
+          Adapter.execute_write_unsafe(c, graph, server_version_major: server_major)
+        end)
+
+      assert {:error, error} = result
+      assert Enum.count(queries, &String.contains?(&1, "selecto_guard_column_types")) == 1
 
       if server_major >= 17 do
         assert error.type == :cardinality_mismatch
@@ -342,7 +421,7 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
     end
   end
 
-  defp assert_non_string_identity_mismatch(c, column_type, stored, type, identity) do
+  defp assert_identity_mismatch(c, column_type, stored, type, identity, opts) do
     for sql <- [
           "CREATE TEMP TABLE plain_numbers (code #{column_type} PRIMARY KEY, tenant text, note text)",
           "INSERT INTO plain_numbers VALUES (#{stored}, 'TENANT', 'before')"
@@ -352,14 +431,71 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
     graph = sync_update_graph("pg_temp.plain_numbers", type, identity, true)
 
-    assert {:error, %{type: :cardinality_mismatch}} = Adapter.execute_write_unsafe(c, graph)
+    {:ok, prior_update} =
+      Command.new(%{
+        operation: :update,
+        relation: "pg_temp.plain_parents",
+        assignments: [%{field: :note, value: {:literal, "transient"}}],
+        predicate: {:eq, {:field, :code}, {:literal, "Parent"}},
+        returning: [:code],
+        expected_cardinality: {:exactly, 1}
+      })
 
-    # The unmatched source must roll back missing-row cleanup as well.
+    prior = %Node{
+      id: "prior",
+      path: [:prior],
+      relation: "pg_temp.plain_parents",
+      strategy: :ordered,
+      rows: [%Row{id: "0", path: [], command: prior_update}]
+    }
+
+    {:ok, graph} = Graph.new([prior | graph.nodes], graph.root)
+
+    assert {:ok, %{rows: before}} =
+             Adapter.execute(c, "SELECT code::text, tenant, note FROM plain_numbers", [], [])
+
+    {:ok, native_major} = Adapter.server_version_major(c)
+    major = Keyword.get(opts, :server_version_major, native_major)
+    {result, frames} = WireTrace.frames(fn -> Adapter.execute_write_unsafe(c, graph, opts) end)
+
     assert {:ok, %{rows: [["before"]]}} =
-             Adapter.execute(c, "SELECT note FROM plain_numbers", [], [])
+             Adapter.execute(c, "SELECT note FROM plain_parents", [], [])
+
+    catalog_queries = Enum.count(frames, &String.contains?(&1, "selecto_guard_column_types"))
+    assert catalog_queries == if(type == :string, do: 1, else: 0)
+
+    # Read back the complete identity as well as the payload before checking
+    # the refusal, so a wrong-row success leaves evidence of the changed row.
+    assert {:ok, %{rows: ^before}} =
+             Adapter.execute(c, "SELECT code::text, tenant, note FROM plain_numbers", [], [])
+
+    if major < 17 do
+      cast =
+        %{
+          decimal: "numeric",
+          datetime: "timestamp",
+          float: "float8",
+          integer: "int8",
+          string: "text"
+        }[type]
+
+      assert IO.iodata_to_binary(frames) =~ ~r/"code" = \$\d+::#{cast}/
+    end
+
+    assert {:error, error} = result
+
+    expected_error =
+      if type == :string and column_type != "name",
+        do: :execution_failed,
+        else: :cardinality_mismatch
+
+    assert error.type == expected_error, "#{inspect(error)} (server major #{major})"
+
+    # On MERGE a mismatch rolls back missing-row cleanup. The fallback refuses
+    # before cleanup. Both paths also roll back the earlier graph node above.
   end
 
-  defp assert_string_identity_sync(c, delete_missing?) do
+  defp assert_string_identity_sync(c, delete_missing?, opts) do
     for sql <- [
           "CREATE TEMP TABLE plain_chars (code char(3) PRIMARY KEY, tenant text, note text)",
           "INSERT INTO plain_chars VALUES ('A', 'TENANT', 'single'), ('ABC', 'TENANT', 'before')",
@@ -379,8 +515,11 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
           {"plain_enums", "ok", :string}
         ] do
       graph = sync_update_graph("pg_temp." <> table, type, identity, delete_missing?)
-      assert {:ok, result} = Adapter.execute_write_unsafe(c, graph)
-      {:ok, major} = Adapter.server_version_major(c)
+      {result, queries} = WireTrace.calls(fn -> Adapter.execute_write_unsafe(c, graph, opts) end)
+      assert {:ok, result} = result
+      assert Enum.count(queries, &String.contains?(&1, "selecto_guard_column_types")) == 1
+      {:ok, native_major} = Adapter.server_version_major(c)
+      major = Keyword.get(opts, :server_version_major, native_major)
 
       assert result.metadata.node_strategies["identity"] ==
                if(major >= 17, do: :merge, else: :ordered_fallback)

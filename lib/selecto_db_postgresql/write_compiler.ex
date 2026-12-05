@@ -295,7 +295,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       when is_list(values) and values != [] do
     values
     |> Enum.reduce_while({:ok, [], [], offset}, fn value, {:ok, texts, params, next_offset} ->
-      case compile_field_value(field, value, opts, next_offset) do
+      case compile_identity_value(field, value, opts, next_offset) do
         {:ok, compiled} ->
           {:cont,
            {:ok, [compiled.text | texts], params ++ compiled.params,
@@ -320,7 +320,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   def compile_predicate({operator, {:field, field}, value}, opts, offset)
       when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
-    with {:ok, compiled_value} <- compile_field_value(field, value, opts, offset) do
+    with {:ok, compiled_value} <- compile_identity_value(field, value, opts, offset) do
       operator_text = %{eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<="}[operator]
 
       text = "#{quote_field(field, opts)} #{operator_text} #{compiled_value.text}"
@@ -368,6 +368,40 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
         error
     end
   end
+
+  # Sync fallback predicates use the same portable parameter types as MERGE's
+  # VALUES, so PostgreSQL cannot infer a narrower type from the target column.
+  defp compile_identity_value(field, value, opts, offset) do
+    with {:ok, compiled} <- compile_field_value(field, value, opts, offset) do
+      cast = Map.get(Keyword.get(opts, :identity_parameter_casts, %{}), to_string(field))
+
+      if compiled.params != [] and not is_nil(cast),
+        do: {:ok, %{compiled | text: compiled.text <> cast}},
+        else: {:ok, compiled}
+    end
+  end
+
+  @doc false
+  def portable_cast(type) when type in [:integer, "integer"], do: "::int8"
+  def portable_cast(type) when type in [:float, "float"], do: "::float8"
+  def portable_cast(type) when type in [:decimal, "decimal"], do: "::numeric"
+
+  def portable_cast(type) when type in [:string, "string", :text, "text"],
+    do: "::text"
+
+  def portable_cast(type) when type in [:boolean, "boolean"], do: "::bool"
+  def portable_cast(type) when type in [:date, "date"], do: "::date"
+
+  def portable_cast(type)
+      when type in [:datetime, "datetime", :naive_datetime, "naive_datetime"],
+      do: "::timestamp"
+
+  def portable_cast(type) when type in [:utc_datetime, "utc_datetime"],
+    do: "::timestamptz"
+
+  def portable_cast(type) when type in [:uuid, "uuid"], do: "::uuid"
+  def portable_cast(type) when type in [:binary, "binary"], do: "::bytea"
+  def portable_cast(_type), do: nil
 
   @doc false
   def compile_field_value(field, {:mutation, _} = value, opts, offset) do

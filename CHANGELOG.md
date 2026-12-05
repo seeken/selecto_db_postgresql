@@ -36,19 +36,26 @@ Beta release. Requires Selecto 0.6 (`>= 0.6.0 and < 0.7.0`). See docs/migration-
 
 ### Added and changed
 
-- Foreign-key guards and candidate lookups use plain SQL equality. PostgreSQL
-  17+ MERGE casts only portable `:string`/`:text` source identities in `ON` to
-  the target column's catalog base type, preserving citext, enum, `char(n)` and
-  text-domain equality without column typmods or domain constraints. Base names
-  use `format_type(oid, -1)` so `char(n)` comparisons do not imply `char(1)`.
-  Numeric and temporal identities keep their portable source types in `ON`
-  rather than narrowing to the column type. Connection-free graph previews
-  retain portable types and omit execution's catalog identity casts.
+- Foreign-key guards and candidate lookups use plain SQL equality. Sync graphs
+  on both MERGE (PostgreSQL 17+) and the ordered fallback (14-16) compare identity
+  parameters at their portable types, without numeric or temporal narrowing.
+  Portable `:string`/`:text` identities additionally cast to the target's resolved
+  catalog base type only for string (S) and enum (E) categories, preserving citext,
+  enum, `char(n)` and text-domain equality. Other categories retain portable text
+  and refuse incompatible comparisons. The truncating `name` type also keeps the
+  text operand despite its S category. Casts apply no column typmods or domain
+  constraints; `format_type(oid, -1)` avoids implying `char(1)` for `char(n)`.
+  Execution reads catalog facts once per node needing string identity typing,
+  including on DBConnection connections; non-string nodes need no catalog query.
+  Connection-free graph previews retain portable types and omit those catalog
+  casts, so their identity comparison SQL can differ from execution.
 - MERGE updates only source rows marked as existing. An insert identity that
   matches a stored row is unapplied and causes a cardinality mismatch even in
   mixed update/insert sync nodes; the graph rolls back. PostgreSQL 14-16's
-  ordered fallback keeps INSERT semantics and reports the native unique
-  constraint for that collision, also rolling back the graph.
+  ordered fallback keeps INSERT semantics: when the identity has a unique index,
+  the collision reports the native unique constraint and rolls back the graph.
+  Without a unique index, a colliding insert adds a duplicate identity. This
+  fallback behavior predates the MERGE changes.
 
 - Database context for row-level security: a bound role and settings applied
   transaction-locally, first-use role admission, tenant binding and verification
