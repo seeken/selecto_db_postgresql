@@ -219,4 +219,80 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
     assert {:ok, %{rows: [["New", "inserted"], ["Parent", "after"]]}} =
              Adapter.execute(c, "SELECT code, note FROM plain_parents ORDER BY code", [], [])
   end
+
+  test "char(n) sync identities update the full value without cleanup", %{connection: c} do
+    assert_string_identity_sync(c, false)
+  end
+
+  test "char(n) sync identities update the full value with delete-missing", %{connection: c} do
+    assert_string_identity_sync(c, true)
+  end
+
+  defp assert_string_identity_sync(c, delete_missing?) do
+    for sql <- [
+          "CREATE TEMP TABLE plain_chars (code char(3) PRIMARY KEY, tenant text, note text)",
+          "INSERT INTO plain_chars VALUES ('A', 'TENANT', 'single'), ('ABC', 'TENANT', 'before')",
+          "CREATE DOMAIN pg_temp.plain_code AS citext CHECK (length(VALUE) < 10)",
+          "CREATE TEMP TABLE plain_domains (code pg_temp.plain_code PRIMARY KEY, tenant text, note text)",
+          "INSERT INTO plain_domains VALUES ('Abc', 'TENANT', 'before')",
+          "CREATE TYPE pg_temp.plain_mood AS ENUM ('ok', 'sad')",
+          "CREATE TEMP TABLE plain_enums (code pg_temp.plain_mood PRIMARY KEY, tenant text, note text)",
+          "INSERT INTO plain_enums VALUES ('ok', 'TENANT', 'before')"
+        ] do
+      assert {:ok, _} = Adapter.execute(c, sql, [], [])
+    end
+
+    for {table, identity, type} <- [
+          {"plain_chars", "ABC", :string},
+          {"plain_domains", "ABC", :text},
+          {"plain_enums", "ok", :string}
+        ] do
+      graph = sync_update_graph("pg_temp." <> table, type, identity, delete_missing?)
+      assert {:ok, result} = Adapter.execute_write_unsafe(c, graph)
+      {:ok, major} = Adapter.server_version_major(c)
+
+      assert result.metadata.node_strategies["identity"] ==
+               if(major >= 17, do: :merge, else: :ordered_fallback)
+
+      expected =
+        case table do
+          "plain_chars" when not delete_missing? -> [["A", "single"], ["ABC", "after"]]
+          "plain_chars" -> [["ABC", "after"]]
+          "plain_domains" -> [["Abc", "after"]]
+          "plain_enums" -> [["ok", "after"]]
+        end
+
+      assert {:ok, %{rows: ^expected}} =
+               Adapter.execute(c, "SELECT code::text, note FROM #{table} ORDER BY code", [], [])
+    end
+  end
+
+  defp sync_update_graph(relation, type, identity, delete_missing?) do
+    ownership = {:eq, {:field, :tenant}, {:literal, "TENANT"}}
+
+    {:ok, update} =
+      Command.new(%{
+        operation: :update,
+        relation: relation,
+        assignments: [%{field: :note, value: {:literal, "after"}}],
+        predicate: {:and, [ownership, {:eq, {:field, :code}, {:literal, identity}}]},
+        returning: [:code, :note],
+        expected_cardinality: {:exactly, 1}
+      })
+
+    node = %Node{
+      id: "identity",
+      path: [],
+      relation: relation,
+      strategy: :sync,
+      identity_fields: [:code],
+      field_types: %{code: type, tenant: :string, note: :string},
+      sync_predicate: ownership,
+      delete_missing?: delete_missing?,
+      rows: [%Row{id: "0", path: [0], command: update, metadata: %{identity: %{code: identity}}}]
+    }
+
+    {:ok, graph} = Graph.new([node], {"identity", "0"})
+    graph
+  end
 end

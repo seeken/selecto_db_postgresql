@@ -2336,9 +2336,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # the written relation's uuid columns
   # (a domain over uuid included), whose text values bind as the driver
   # encodes a uuid. MERGE also needs the resolved base types for identity
-  # comparisons: portable :string alone loses citext equality. Omit typmods
-  # and domain constraints so comparing cannot truncate values or reject a
-  # missing generated identity. The relation resolves as the write names it.
+  # comparisons: portable :string alone loses citext equality. Resolve domains
+  # to their base types and format with typmod -1: this preserves unmodified
+  # bpchar/bit names instead of implying char(1)/bit(1). Comparisons apply no
+  # column typmods or domain constraints. The relation resolves as the write names it.
   @write_facts_sql """
   WITH RECURSIVE walk (attname, typid, depth) AS (
     SELECT a.attname::pg_catalog.text, a.atttypid, 0
@@ -2355,7 +2356,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
          ARRAY(SELECT w.attname FROM walk w
                WHERE w.typid OPERATOR(pg_catalog.=) CAST('pg_catalog.uuid' AS pg_catalog.regtype))
            AS selecto_guard_uuid_columns,
-         ARRAY(SELECT ARRAY[w.attname, pg_catalog.format_type(w.typid, NULL)]
+         ARRAY(SELECT ARRAY[w.attname, pg_catalog.format_type(w.typid, -1)]
                FROM walk w JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) w.typid
                WHERE t.typtype OPERATOR(pg_catalog.<>) 'd') AS selecto_guard_column_types
   """
