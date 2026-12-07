@@ -3,6 +3,8 @@
 V 0.6.0 - 2026-12-14
 ----------
 
+- Reads with an explicit time zone work over a bare `{:pool, pid}` connection. They failed with `unsupported_adapter` unless a default adapter was configured.
+
 - Protect clock-owned reads with the idle read-only policy, preserve aborted host transactions, and roll back completed Repo clock streams.
 
 - Checked-out `stream/4` supports admitted reads with or without a database context.

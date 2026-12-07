@@ -409,4 +409,37 @@ defmodule SelectoDBPostgreSQL.ReadClockReadOnlyIntegrationTest do
     # BEGIN, one prepared clock sample, one prepared read, COMMIT.
     assert length(frames) == 4
   end
+
+  for handle <- [:pool_tuple, :pool_map, :managed_pool, :checkout, :repo] do
+    test "#{handle} runs a read that uses no clock", ctx do
+      run = fn connection ->
+        read = engine(connection, ctx.table) |> Selecto.select(["id"])
+
+        for opts <- [[], [timeout: 5_000]],
+            query <- [read, Selecto.timezone(read, "UTC"), Selecto.as_of(read, "yesterday")] do
+          assert {:ok, {[[1]], ["id"], ["id"]}} = Selecto.execute(query, opts)
+        end
+      end
+
+      case unquote(handle) do
+        :pool_tuple ->
+          run.({:pool, ctx.pool})
+
+        :pool_map ->
+          run.({:pool, %{pool: ctx.pool}})
+
+        :managed_pool ->
+          {:ok, pool} = Selecto.ConnectionPool.start_pool(ctx.opts, adapter: Adapter)
+          run.({:pool, pool})
+          Selecto.ConnectionPool.stop_pool(pool)
+
+        :checkout ->
+          DBConnection.run(ctx.pool, run)
+
+        :repo ->
+          start_supervised!({Repo, Keyword.put(ctx.opts, :log, false)})
+          run.(Repo)
+      end
+    end
+  end
 end

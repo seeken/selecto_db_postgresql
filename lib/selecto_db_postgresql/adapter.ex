@@ -606,7 +606,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp guarded_read({:pool, pool_ref} = connection, query, params, opts) do
-    if own_pool_reference?(pool_ref) do
+    if own_pool_reference?(pool_ref) or unnamed_pool_read?(pool_ref, opts) do
       case resolve_live_pool_pid(pool_ref) do
         {:ok, pool_pid} -> guarded_checkout(pool_pid, query, params, opts)
         {:error, reason} -> {:error, reason}
@@ -1330,6 +1330,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
     pool_adapter == __MODULE__
   end
+
+  # A bare pool (`{:pool, pid}`) names no adapter, so the read's own adapter runs
+  # it, as transaction/3 does. A context still needs a pool known to be ours.
+  defp unnamed_pool_read?(pool_ref, opts),
+    do: is_nil(opts[:selecto_db_context]) and not match?(%{adapter: _}, pool_ref)
 
   # Runs `fun` in a separate process and abandons it when `timeout` elapses.
   defp execute_in_process(fun, timeout) do
