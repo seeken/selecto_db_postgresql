@@ -3,6 +3,8 @@
 V 0.6.0 - 2026-12-14
 ----------
 
+- Protect clock-owned reads with the idle read-only policy, preserve aborted host transactions, and roll back completed Repo clock streams.
+
 - Checked-out `stream/4` supports admitted reads with or without a database context.
   It preserves read classification, UTF8 admission, local deadlines and transaction
   ownership; the read-clock producer can sample and consume on the same checkout.

@@ -598,7 +598,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     run_guarded_read(
       &query_postgrex(connection, &1, &2, opts),
       &guard_statement(connection, &1, &2),
-      DBConnection.status(connection) == :transaction,
+      DBConnection.status(connection) != :idle,
       query,
       params,
       connection_plan(read_plan(opts), connection)
@@ -671,7 +671,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     DBConnection.run(
       connection,
       fn checked_out ->
-        in_transaction? = DBConnection.status(checked_out) == :transaction
+        in_transaction? = DBConnection.status(checked_out) != :idle
 
         run_guarded_read(
           &query_postgrex(checked_out, &1, &2, opts),
@@ -771,9 +771,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp run_guarded_read(execute, guard, true, query, params, plan) do
+    owned? = plan.clock_owned?
+
+    protected? =
+      owned? and (plan.kind != :generated or not is_nil(plan.deadline)) and
+        (plan.kind != :generated or read_only?(query))
+
+    plan = Map.put(plan, :read_only?, protected?)
     # In the host's transaction nothing would stop a write, so hand-built text
     # whose words could write refuses before anything is sent.
-    with :ok <- host_hand_built(query, plan),
+    with :ok <- if(owned?, do: :ok, else: host_hand_built(query, plan)),
          {:ok, ms} <- remaining(plan),
          {:ok, prior} <- open_host_read(guard, ms, plan) do
       with {:ok, result} <- read_result(execute.(plan.prefix <> text(query), params)),
@@ -913,16 +920,23 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # the prior value comes back with restore_deadline/2. Without one nothing is
   # sent when the driver knows the encoding.
   defp open_host_read(guard, ms, %{db_context: context} = plan) when not is_nil(context) do
+    context = Map.put(context, :read_only?, Map.get(plan, :read_only?, false))
     SelectoDBPostgreSQL.DBContext.host_read(guard, context, Map.get(plan, :connection), ms)
   end
 
-  defp open_host_read(guard, nil, plan) do
+  defp open_host_read(guard, ms, %{read_only?: true}) do
+    # Arm the clock's own transaction in the same statement as its deadline.
+    # A plain generated read needs neither setting and retains its wire shape.
+    open_host_read(guard, ms, ", pg_catalog.set_config('transaction_read_only', 'on', true)")
+  end
+
+  defp open_host_read(guard, nil, plan) when is_map(plan) do
     with :ok <- session_encoding(guard, plan), do: {:ok, nil}
   end
 
-  defp open_host_read(guard, ms, _plan), do: open_host_read(guard, ms)
+  defp open_host_read(guard, ms, plan) when is_map(plan), do: open_host_read(guard, ms)
 
-  defp open_host_read(guard, ms) do
+  defp open_host_read(guard, ms, read_only_sql) when is_binary(read_only_sql) do
     {columns, params} =
       if ms,
         do:
@@ -930,9 +944,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
              deadline_sql("$1") <> " AS selecto_guard_deadline", [Integer.to_string(ms)]},
         else: {"", []}
 
-    case guard.("SELECT " <> @encoding_column <> columns, params) do
+    case guard.("SELECT " <> @encoding_column <> columns <> read_only_sql, params) do
       {:ok, %{rows: [[encoding | rest]]}} ->
-        with :ok <- utf8(encoding), do: prior_read_deadline(rest)
+        with :ok <- utf8(encoding),
+             do: prior_read_deadline(if(read_only_sql == "", do: rest, else: Enum.drop(rest, -1)))
 
       {:error, _} = error ->
         error
@@ -941,6 +956,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
         {:error, read_refusal(session_unreadable())}
     end
   end
+
+  defp open_host_read(guard, ms), do: open_host_read(guard, ms, "")
 
   defp prior_read_deadline([prior, _armed]) when is_binary(prior), do: {:ok, prior}
   defp prior_read_deadline([]), do: {:ok, nil}
@@ -1057,7 +1074,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
       kind: Keyword.get(opts, :selecto_read_kind, :generated),
       deadline: deadline,
       timeout: timeout,
-      db_context: Keyword.get(opts, :selecto_db_context)
+      db_context: Keyword.get(opts, :selecto_db_context),
+      clock_owned?: Keyword.get(opts, :selecto_read_clock_owned, false)
     }
   end
 
@@ -2836,14 +2854,27 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   def stream(connection, query, params, opts) do
-    with {:ok, opts} <- raw_context_options(opts),
-         do: raw_stream(connection, query, params, opts)
+    with {:ok, opts} <- raw_context_options(opts) do
+      # A clock stream consumes Ecto's existing transaction on its physical
+      # checkout. Opening/ending that transaction still goes through the Repo.
+      connection =
+        if opts[:selecto_read_clock_owned] == true and opts[:selecto_read_stream] == true and
+             ecto_repo?(connection),
+           do: ecto_connection(connection),
+           else: connection
+
+      raw_stream(connection, query, params, opts)
+    end
   end
 
   defp raw_stream(%DBConnection{} = connection, query, params, opts) do
     if DBConnection.status(connection) == :transaction do
       with {:ok, query, opts} <- classify_read(query, opts),
-           :ok <- host_hand_built(query, read_plan(opts)) do
+           :ok <-
+             if(opts[:selecto_read_clock_owned],
+               do: :ok,
+               else: host_hand_built(query, read_plan(opts))
+             ) do
         guard = &guard_statement(connection, &1, &2)
         plan = connection_plan(read_plan(opts), connection)
 
@@ -3055,6 +3086,19 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def rollback(connection, reason), do: Postgrex.rollback(connection, reason)
 
   @impl true
+  def in_transaction?(%Selecto.Runtime.Context{connection: connection}),
+    do: in_transaction?(connection)
+
+  def in_transaction?(%DBConnection{} = connection), do: DBConnection.status(connection) != :idle
+
+  def in_transaction?(connection) when is_atom(connection) and not is_nil(connection) do
+    ecto_repo?(connection) and
+      (not is_nil(ecto_connection(connection)) and ecto_in_transaction?(connection))
+  end
+
+  def in_transaction?(_connection), do: false
+
+  @impl true
   def transaction(connection, fun, opts \\ [])
 
   def transaction(%Selecto.Runtime.Context{connection: connection} = runtime, fun, opts) do
@@ -3095,6 +3139,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp run_postgrex_transaction(connection, fun, opts) do
+    run_transaction(connection, fun, opts, &do_run_postgrex_transaction/3, &Postgrex.rollback/2)
+  end
+
+  # Both entry points keep their driver's transaction bookkeeping and share
+  # the clock stream's completion/halt rollback policy.
+  defp run_transaction(connection, fun, opts, transact, rollback) do
     Selecto.Telemetry.span_for(
       [:selecto_db_postgresql, :telemetry, :transaction],
       %{adapter: :postgresql},
@@ -3105,11 +3155,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
           result = fun.(tx)
 
           if opts[:read_clock_stream],
-            do: Postgrex.rollback(tx, {:read_clock_stream_complete, ref, result}),
+            do: rollback.(tx, {:read_clock_stream_complete, ref, result}),
             else: result
         end
 
-        case do_run_postgrex_transaction(connection, callback, opts) do
+        case transact.(connection, callback, opts) do
           {:error, {:read_clock_stream_complete, ^ref, result}} -> {:ok, result}
           result -> result
         end
@@ -3193,11 +3243,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp run_ecto_transaction(repo, fun, opts) do
-    Selecto.Telemetry.span_for(
-      [:selecto_db_postgresql, :telemetry, :transaction],
-      %{adapter: :postgresql},
-      fn -> do_run_ecto_transaction(repo, fun, opts) end
-    )
+    run_transaction(repo, fun, opts, &do_run_ecto_transaction/3, fn _tx, reason ->
+      repo.rollback(reason)
+    end)
   end
 
   defp do_run_ecto_transaction(repo, fun, opts) do

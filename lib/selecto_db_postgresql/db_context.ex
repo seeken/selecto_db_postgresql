@@ -42,6 +42,11 @@ defmodule SelectoDBPostgreSQL.DBContext do
 
     admitted = if own?, do: "safe", else: "safe AND (#{matches})"
 
+    read_only =
+      if context[:read_only?],
+        do: ", pg_catalog.set_config('transaction_read_only', 'on', true) AS read_only",
+        else: ""
+
     sql = """
     WITH admission AS MATERIALIZED (
       SELECT CASE WHEN $1::pg_catalog.text IS NOT NULL
@@ -64,7 +69,7 @@ defmodule SelectoDBPostgreSQL.DBContext do
       ) AS actual FROM role_context
     ), boundary AS MATERIALIZED (
       SELECT *, pg_catalog.current_setting('statement_timeout') AS prior,
-        pg_catalog.pg_client_encoding() AS encoding FROM settings_context
+        pg_catalog.pg_client_encoding() AS encoding#{read_only} FROM settings_context
     )
     SELECT safe, effective, session_user::pg_catalog.text, pg_catalog.pg_backend_pid(), actual, encoding, prior,
       CASE WHEN #{admitted} AND encoding OPERATOR(pg_catalog.=) 'UTF8' AND $6::pg_catalog.text IS NOT NULL
