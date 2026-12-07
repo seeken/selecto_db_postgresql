@@ -209,8 +209,8 @@ portable certification profile is claimed.
 - The adapter declares `supports?(:execute_timeout)`: `Selecto.execute/2` runs
   the query in the calling process, and Postgrex gets the shorter of
   Selecto's remaining `:timeout` and the timeout that applied before
-  (Postgrex's 15 seconds, or an Ecto repository's configured `:timeout`).
-  Statements on a connection the caller already holds checked out run in a
+  (Postgrex's 15 seconds, or an Ecto repository's configured `:timeout`). A
+  read with no time zone set gets Selecto's remaining time alone. Statements on a connection the caller already holds checked out run in a
   separate process abandoned at the timeout. See `execute/4`.
 
 ## Governed writes
@@ -292,7 +292,9 @@ transaction opened with a raw text `BEGIN` is the host's too):
   seconds, the repository's `:timeout`, or the deadline of the checkout the
   host holds), and when that fires the driver drops the connection rather
   than cancelling the statement on a connection that stays. Selecto's 30
-  second default still bounds the call. To send every read's deadline to the
+  second default still bounds the call. A read with no time zone set, outside a
+  transaction or checkout of the host's, is not cut at the driver's timeout: it
+  has Selecto's 30 seconds or its own `timeout:`. To send every read's deadline to the
   server, as releases between 2026-11-05 and 2026-11-20 did, at the cost of a
   transaction around every read (three round trips instead of one):
 

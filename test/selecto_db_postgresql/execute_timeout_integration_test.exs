@@ -227,6 +227,51 @@ defmodule SelectoDBPostgreSQL.ExecuteTimeoutIntegrationTest do
     assert opts[:timeout] == 15_000
   end
 
+  # These take a second. The repository's own limit is shorter, and the pool's
+  # (15 seconds) is checked by the limit the checkout gets.
+  test "a read with no zone has Selecto's budget, not the driver's, sampled or not",
+       %{conn: conn, slow: slow} do
+    start_repo(timeout: 300)
+
+    for connection <- [Repo, conn],
+        clock <- [& &1, &Selecto.as_of(&1, "yesterday")],
+        opts <- [[], [timeout: 20_000]] do
+      read = connection |> query(slow, Adapter) |> clock.()
+
+      {result, calls} =
+        trace_calls({DBConnection, :run, 3}, fn -> Selecto.execute(read, opts) end)
+
+      assert {:ok, {[_, _, _], _columns, _aliases}} = result
+
+      if connection == conn and not Map.has_key?(read.set, :as_of) do
+        assert [[^conn, _fun, checkout]] = calls
+        assert checkout[:timeout] == Keyword.get(opts, :timeout, 30_000) + 5_000
+      end
+    end
+
+    # A stream's own budgets apply, as before.
+    assert {:ok, stream} = Repo |> query(slow, Adapter) |> Selecto.execute_stream()
+    assert length(Enum.to_list(stream)) == 3
+  end
+
+  test "a read with no zone still ends at a shorter timeout, and keeps its connection",
+       %{conn: conn, slow: slow, items: items} do
+    start_repo(timeout: 60_000)
+
+    for connection <- [conn, Repo] do
+      [task_error, caller_error] =
+        for adapter <- @adapters do
+          assert_abandoned(fn ->
+            connection |> query(slow, adapter) |> Selecto.execute(timeout: 100)
+          end)
+        end
+
+      assert error_shape(task_error) == error_shape(caller_error)
+      assert {:ok, {rows, _, _}} = connection |> query(items, Adapter) |> Selecto.execute()
+      assert length(rows) == 2000
+    end
+  end
+
   test "inside the repository's transaction the statement still honours the timeout",
        %{slow: slow} do
     start_repo(timeout: 60_000)
@@ -311,7 +356,12 @@ defmodule SelectoDBPostgreSQL.ExecuteTimeoutIntegrationTest do
     start_supervised!({Repo, config})
   end
 
+  # Pin the zone to isolate the timeout path from owned clock sampling.
   defp execute(connection, table, adapter, opts \\ []) do
+    connection |> query(table, adapter) |> Selecto.timezone("UTC") |> Selecto.execute(opts)
+  end
+
+  defp query(connection, table, adapter) do
     domain = %{
       name: "Execute timeout",
       source: %{
@@ -332,13 +382,10 @@ defmodule SelectoDBPostgreSQL.ExecuteTimeoutIntegrationTest do
     }
 
     # The fixed rollup setting keeps configure from querying the server.
-    # Pin the zone to isolate the timeout path from owned clock sampling.
     Selecto.configure!(domain, connection, adapter: adapter, rollup_sort_fix: false)
-    |> Selecto.timezone("UTC")
     |> Selecto.select(["id", "name", "price", "added_at"])
     |> Selecto.filter({"id", {:gt, 0}})
     |> Selecto.order_by(["id"])
-    |> Selecto.execute(opts)
   end
 
   defp assert_abandoned(fun, timeout \\ 100) do

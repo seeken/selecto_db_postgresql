@@ -3,7 +3,9 @@
 V 0.6.0 - 2026-12-14
 ----------
 
-- A read with no time zone set no longer asks the session for its zone and date when nothing in it uses them. A plain read is one round trip again, with no transaction.
+- A read with no time zone set no longer asks the session for its zone and date when nothing in it uses them. A plain read is one round trip again, with no transaction. It may still take 30 seconds or its `timeout:`, whatever the driver's own limit.
+
+- A read with no time zone set through an Ecto repository now gets the whole of a `timeout:` longer than the repository's. It was cut at the repository's `:timeout`, 15 seconds by default.
 
 - Reads with an explicit time zone work over a bare `{:pool, pid}` connection. They failed with `unsupported_adapter` unless a default adapter was configured.
 

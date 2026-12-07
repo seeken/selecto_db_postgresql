@@ -73,7 +73,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   `timeout:` on the call. A read without one runs under the driver's own
   timeout (Postgrex's 15 seconds, the repository's `:timeout`, or the deadline
   of the checkout the host holds), and Selecto's 30 second default bounds the
-  call as before. To send a server deadline with every read, as releases
+  call as before. A read with no time zone set, outside a transaction or
+  checkout of the host's, is not cut at the driver's timeout: it has Selecto's
+  30 seconds or its own `timeout:`. To send a server deadline with every read, as releases
   between 2026-11-05 and 2026-11-20 did, at the cost of a transaction around
   each read (three round trips, not one):
 
@@ -423,7 +425,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   has left, see `supports?(:execute_timeout)`) the statement is abandoned and
   `{:error, reason}` returned once the shorter of that time and the driver
   timeout that applies without it has elapsed: Postgrex's 15 second default,
-  or the repository's configured `:timeout` for an Ecto repository.
+  or the repository's configured `:timeout` for an Ecto repository. A Selecto
+  read with no time zone set is bounded by its own time alone.
 
   A Selecto read's timeout, when the caller asked for one, is the server's
   `statement_timeout`, local to the read, on any connection: nothing kills it,
@@ -662,7 +665,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     opts =
       case Keyword.get(opts, :timeout) do
         timeout when is_integer(timeout) and timeout >= 0 ->
-          bounded_opts(opts, timeout, @postgrex_default_timeout)
+          bounded_opts(opts, timeout, driver_limit(opts, @postgrex_default_timeout))
 
         _other ->
           opts
@@ -698,18 +701,32 @@ defmodule SelectoDBPostgreSQL.Adapter do
   #
   # A read with no server deadline (server_deadline?/1) has only this limit,
   # so it gets no grace: the driver ends it, and the connection with it.
+  # Selecto's own checkout limit (driver_limit/2) already has its grace.
   defp client_cut(opts) do
-    grace = if server_deadline?(opts), do: @client_grace, else: 0
+    case Keyword.get(opts, :selecto_checkout_timeout) do
+      nil ->
+        grace = if server_deadline?(opts), do: @client_grace, else: 0
 
-    opts
-    |> Keyword.take([:timeout, :deadline, :queue_target, :queue_interval])
-    |> Enum.map(fn
-      {key, value} when key in [:timeout, :deadline] and is_integer(value) ->
-        {key, value + grace}
+        opts
+        |> Keyword.take([:timeout, :deadline, :queue_target, :queue_interval])
+        |> Enum.map(fn
+          {key, value} when key in [:timeout, :deadline] and is_integer(value) ->
+            {key, value + grace}
 
-      other ->
-        other
-    end)
+          other ->
+            other
+        end)
+
+      timeout ->
+        opts |> Keyword.take([:queue_target, :queue_interval]) |> Keyword.put(:timeout, timeout)
+    end
+  end
+
+  # A read with no zone set runs under Selecto's budget alone: in the
+  # transaction of its clock, whose checkout carries it, or without one, with
+  # the same limit in `selecto_checkout_timeout`.
+  defp driver_limit(opts, limit) do
+    if opts[:selecto_checkout_timeout] || opts[:selecto_read_clock_owned], do: nil, else: limit
   end
 
   # a last resort, when a read's own transaction could not be ended:
@@ -738,7 +755,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     opts =
       case Keyword.get(opts, :timeout) do
         timeout when is_integer(timeout) and timeout >= 0 ->
-          bounded_opts(opts, timeout, repo_timeout)
+          bounded_opts(opts, timeout, driver_limit(opts, repo_timeout))
 
         _other ->
           opts
@@ -762,7 +779,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
         )
       end,
       # A checked-out connection runs under its checkout's deadline.
-      Keyword.take(opts, [:timeout])
+      if(opts[:selecto_checkout_timeout],
+        do: client_cut(opts),
+        else: Keyword.take(opts, [:timeout])
+      )
     )
   rescue
     exception -> {:error, safe_exception(exception)}
