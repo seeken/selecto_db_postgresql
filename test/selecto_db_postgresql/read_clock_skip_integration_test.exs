@@ -1,11 +1,12 @@
 defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
   @moduledoc """
   Reads that may skip their clock sample return what they return when every
-  read samples: `SamplingAdapter` is the adapter without the declaration.
+  read samples: `SamplingAdapter` delegates the declaration, which does not count.
   """
 
   use ExUnit.Case, async: false
 
+  alias Selecto.Expr, as: X
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
 
@@ -15,15 +16,80 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
     @moduledoc false
     @delegate SelectoDBPostgreSQL.Adapter
 
-    for {function, arity} <- @delegate.__info__(:functions), function != :supports? do
+    for {function, arity} <- @delegate.__info__(:functions) do
+      args = Macro.generate_arguments(arity, __MODULE__)
+
+      def unquote(function)(unquote_splicing(args)),
+        do: @delegate.unquote(function)(unquote_splicing(args))
+    end
+  end
+
+  defmodule TenantAdapter do
+    @moduledoc "Sets the tenant in the transaction that a sampled read opens."
+    @delegate SelectoDBPostgreSQL.Adapter
+
+    for {function, arity} <- @delegate.__info__(:functions), function != :transaction do
       args = Macro.generate_arguments(arity, __MODULE__)
 
       def unquote(function)(unquote_splicing(args)),
         do: @delegate.unquote(function)(unquote_splicing(args))
     end
 
-    def supports?(:read_clock_independence), do: false
-    def supports?(feature), do: @delegate.supports?(feature)
+    def transaction(connection, fun, opts \\ []) do
+      @delegate.transaction(
+        connection,
+        fn scoped ->
+          Postgrex.query!(scoped, "SELECT set_config('clock_skip.tenant', '3', true)", [])
+          fun.(scoped)
+        end,
+        opts
+      )
+    end
+  end
+
+  defmodule RecompilingAdapter do
+    @moduledoc """
+    Compiles each statement that skipped its sample again under other clocks, and
+    reports the ones that a clock changes, which needed the sample.
+    """
+    @delegate SelectoDBPostgreSQL.Adapter
+    @clocks [
+      {"Asia/Tokyo", ~D[2026-12-06]},
+      {"America/Los_Angeles", ~D[2025-02-28]},
+      {"Etc/UTC", ~D[2024-12-31]}
+    ]
+
+    for {function, arity} <- @delegate.__info__(:functions),
+        {function, arity} not in [prepare_read: 2, execute: 4, read_clock_independence: 0] do
+      args = Macro.generate_arguments(arity, __MODULE__)
+
+      def unquote(function)(unquote_splicing(args)),
+        do: @delegate.unquote(function)(unquote_splicing(args))
+    end
+
+    def read_clock_independence, do: __MODULE__
+
+    def prepare_read(query, connection) do
+      Process.put(__MODULE__, query)
+      @delegate.prepare_read(query, connection)
+    end
+
+    def execute(connection, sql, params, opts) do
+      with %{set: %{read_clock_resolved: false}} = query <- Process.delete(__MODULE__),
+           sql = IO.iodata_to_binary(sql),
+           # The sample: the attempt that query belongs to was dropped.
+           false <- sql =~ "current_setting('TimeZone')" do
+        compiled = for {zone, today} <- @clocks, do: compile(query, zone, today)
+        send(self(), {:kept, Enum.any?(compiled, &(&1 != {sql, params}))})
+      end
+
+      @delegate.execute(connection, sql, params, opts)
+    end
+
+    defp compile(query, zone, today) do
+      clock = %{read_clock_resolved: true, timezone: zone, read_today: today}
+      Selecto.to_sql(%{query | adapter: @delegate, set: Map.merge(query.set, clock)})
+    end
   end
 
   defmodule Repo do
@@ -65,10 +131,14 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
         source: %{
           source_table: table,
           primary_key: :id,
-          fields: [:id, :at, :age, :at_day, :at_text],
+          fields: [:id, :at, :age, :at_day, :at_text, :at_span],
           columns: %{
             id: %{type: :integer},
             at: %{type: :utc_datetime},
+            at_span: %{
+              type: :integer,
+              computed: computed.(["days_between", ["field", "at"], ["field", "at"]])
+            },
             age: %{
               type: :integer,
               computed: computed.(["days_between", ["field", "at"], ["now"]])
@@ -111,6 +181,134 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
     )
     |> Selecto.select(["id", "recent.id"])
     |> Selecto.order_by(["id"])
+  end
+
+  # Every public way to use the zone or today, and reads that use neither.
+  defp constructs(engine) do
+    base = engine |> Selecto.select(["id"]) |> Selecto.order_by(["id"])
+    filter = &Selecto.filter(base, [&1])
+    select = &Selecto.select(base, &1)
+    days = [{0, 2, "New"}, {3, 99, "Older"}]
+    bucket = &select.([{:bucket, "at", %{kind: &1, ranges: &2}}])
+
+    dependent = %{
+      on_day: filter.(X.on("at", "2026-12-06")),
+      on_month: filter.(X.on("at", "2026-12")),
+      not_on_day: filter.({:not, X.on("at", "2026-12-06")}),
+      period: filter.({"at", {:on, "2026-12-06"}}),
+      today: filter.(X.date_shortcut("at", "today")),
+      this_month: filter.(X.date_shortcut("at", "this_month")),
+      age: filter.({"age", {:<, 5}}),
+      select_age: select.(["id", "age"]),
+      local_span: select.(["id", "at_span"]),
+      format: select.([{:datetime_format, "at", "YYYY-MM-DD HH24", %{}}]),
+      part: select.([{:datetime_extract, "at", "day", %{}}]),
+      order: Selecto.order_by(base, ["age"]),
+      elapsed_days: bucket.(:elapsed_days_ranges, days),
+      relative_days: bucket.(:date_relative_ranges, [{"today", "today", "Today"}]),
+      months: bucket.(:month_ranges, [{0, 0, "This"}, {1, 1, "Previous"}]),
+      token: Selecto.as_of(select.(["id", "age"]), "yesterday")
+    }
+
+    independent = %{
+      plain: base,
+      # The server casts in its session's zone, sampled or not.
+      server_day: select.(["id", "at_day"]),
+      key: filter.({"id", 1}),
+      instant: filter.({"at", {:>, ~U[2026-12-01 00:00:00Z]}}),
+      count: Selecto.select(engine, [{:count, "*"}]),
+      group:
+        engine
+        |> Selecto.select(["at", {:count, "*"}])
+        |> Selecto.group_by(["at"])
+        |> Selecto.order_by(["at"])
+    }
+
+    {dependent, independent}
+  end
+
+  defp rows(query) do
+    assert {:ok, {rows, columns, _aliases}} = Selecto.execute(query)
+    {rows, columns}
+  end
+
+  test "no statement that skips the sample would change with the clock", %{table: table} do
+    Postgrex.query!(
+      start_pool(pool_size: 1),
+      # The same instants fall on 6 December in Tokyo and 5 December in UTC.
+      "UPDATE #{table} SET at = '2026-12-05 20:00+00' WHERE id < 4",
+      []
+    )
+
+    for zone <- ["Asia/Tokyo", "America/Los_Angeles", "UTC"] do
+      pool = start_pool(pool_size: 1, parameters: [TimeZone: zone])
+      {dependent, independent} = constructs(engine(pool, table, RecompilingAdapter))
+      {sampled, sampled_independent} = constructs(engine(pool, table, SamplingAdapter))
+
+      for {name, query} <- dependent do
+        assert {zone, name, rows(query)} == {zone, name, rows(sampled[name])}
+        refute_received {:kept, _}, "#{name} skipped the sample"
+      end
+
+      for {name, query} <- independent do
+        assert {zone, name, rows(query)} == {zone, name, rows(sampled_independent[name])}
+        assert_received {:kept, false}, "#{name} changes with the clock, or was sampled"
+      end
+    end
+  end
+
+  test "an adapter that wraps this one keeps the transaction it relies on", %{table: table} do
+    view = table <> "_tenant"
+    pool = start_pool(pool_size: 1)
+
+    Postgrex.query!(
+      pool,
+      "CREATE TEMPORARY VIEW #{view} AS SELECT * FROM #{table} " <>
+        "WHERE id = coalesce(nullif(current_setting('clock_skip.tenant', true), '')::int, id)",
+      []
+    )
+
+    assert {:ok, {[[3]], _, _}} =
+             pool |> engine(view, TenantAdapter) |> Selecto.select(["id"]) |> Selecto.execute()
+  end
+
+  test "a telemetry handler may read during a compile", %{table: table} do
+    pool = start_pool(pool_size: 1)
+    Postgrex.query!(pool, "UPDATE #{table} SET at = '2026-12-05 20:00+00' WHERE id < 4", [])
+
+    day =
+      pool
+      |> engine(table)
+      |> Selecto.select(["id"])
+      |> Selecto.filter([X.on("at", "2026-12-06")])
+
+    tokyo = day |> Selecto.order_by(["id"]) |> Selecto.timezone("Asia/Tokyo")
+    test = self()
+
+    for phase <- [:start, :stop],
+        outer <- [
+          pool |> engine(table) |> Selecto.select(["id"]),
+          Selecto.timezone(day, "America/Los_Angeles")
+        ] do
+      handler = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        handler,
+        [:selecto, :telemetry, :compile, phase],
+        fn _, _, _, _ ->
+          if self() == test and is_nil(Process.put(:handling, true)) do
+            send(test, {:handled, Selecto.execute(tokyo)})
+            Process.delete(:handling)
+          end
+        end,
+        nil
+      )
+
+      assert {:ok, _} = Selecto.execute(outer)
+      assert_received {:handled, {:ok, {[[1], [2], [3]], _, _}}}
+      assert Enum.any?(:telemetry.list_handlers([:selecto]), &(&1.id == handler))
+      :telemetry.detach(handler)
+    end
   end
 
   test "a CTE builder's own reads give the outer read the same rows", %{table: table} do

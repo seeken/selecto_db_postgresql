@@ -2647,12 +2647,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
   @impl true
   def rollup_sql(grouped_clauses), do: ["rollup( ", grouped_clauses, " )"]
 
-  @impl true
-  def supports?(:db_context), do: true
-
   # Rendering takes the zone and today from the operation, never from the query;
   # preparing a read sends no SQL, and encoding and decoding use neither.
-  def supports?(:read_clock_independence), do: true
+  @impl true
+  def read_clock_independence, do: __MODULE__
+
+  @impl true
+  def supports?(:db_context), do: true
 
   def supports?(feature) do
     feature in [

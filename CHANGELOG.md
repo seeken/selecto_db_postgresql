@@ -3,7 +3,7 @@
 V 0.6.0 - 2026-12-14
 ----------
 
-- A read with no time zone set no longer asks the session for its zone and date when nothing in it uses them. A plain read is one round trip again, with no transaction. It may still take 30 seconds or its `timeout:`, whatever the driver's own limit.
+- A read with no time zone set no longer asks the session for its zone and date when nothing in it uses them. A plain read is one round trip again, with no transaction. It may still take 30 seconds or its `timeout:`, whatever the driver's own limit. An adapter of your own that wraps this one keeps asking, unless it declares `read_clock_independence/0` itself (see `Selecto.DB.Adapter`).
 
 - A read with no time zone set through an Ecto repository now gets the whole of a `timeout:` longer than the repository's. It was cut at the repository's `:timeout`, 15 seconds by default.
 
