@@ -90,6 +90,36 @@ defmodule SelectoDBPostgreSQL.ReadClockHostRegressionTest do
   def zone(q, :explicit), do: Selecto.timezone(q, "UTC")
   def label(_tag, x), do: x
 
+  test "host transaction reads neither use nor publish shared cache entries", c do
+    start_supervised!({Repo, Keyword.put(c.opts, :log, false)})
+
+    for kind <- [:postgrex, :repo], z <- [:explicit, :omitted], warm? <- [false, true] do
+      pool = if kind == :repo, do: Repo, else: c.pool
+      opts = [cache: true, cache_namespace: "#{c.table}_#{kind}_#{z}_#{warm?}"]
+      query = fn conn -> engine(conn, c.table) |> Selecto.select(["id"]) |> zone(z) end
+      outside = fn -> Selecto.execute(query.(pool) |> zone(:explicit), opts) end
+
+      if warm?, do: assert({:ok, {[[1]], _, _}} = outside.())
+
+      read = fn tx ->
+        insert = "INSERT INTO #{c.table} VALUES (99)"
+        if kind == :repo, do: Repo.query!(insert), else: Postgrex.query!(tx, insert, [])
+        send(self(), {:inside, Selecto.execute(query.(tx), opts)})
+        if kind == :repo, do: Repo.rollback(:done), else: Postgrex.rollback(tx, :done)
+      end
+
+      result =
+        if kind == :repo,
+          do: Repo.transaction(fn -> read.(Repo) end),
+          else: Postgrex.transaction(c.pool, read)
+
+      assert {:error, :done} = result
+      assert_received {:inside, {:ok, {rows, _, _}}}
+      assert Enum.sort(rows) == [[1], [99]]
+      assert {:ok, {[[1]], _, _}} = outside.()
+    end
+  end
+
   test "host Postgrex transaction: adapter refusal must leave same usability for either zone",
        c do
     results =
