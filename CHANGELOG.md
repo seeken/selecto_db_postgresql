@@ -3,6 +3,8 @@
 V 0.6.0 - 2026-12-14
 ----------
 
+- A read with no time zone set no longer asks the session for its zone and date when nothing in it uses them. A plain read is one round trip again, with no transaction.
+
 - Reads with an explicit time zone work over a bare `{:pool, pid}` connection. They failed with `unsupported_adapter` unless a default adapter was configured.
 
 - Protect clock-owned reads with the idle read-only policy, preserve aborted host transactions, and roll back completed Repo clock streams.

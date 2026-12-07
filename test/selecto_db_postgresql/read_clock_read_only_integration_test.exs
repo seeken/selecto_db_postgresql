@@ -393,7 +393,7 @@ defmodule SelectoDBPostgreSQL.ReadClockReadOnlyIntegrationTest do
              [db_context: [role: ctx.table <> "_role", settings: %{"app.ro_clock" => "yes"}]], 6}
         end
 
-      read = engine(connection, ctx.table) |> Selecto.select(["id"])
+      read = engine(connection, ctx.table) |> Selecto.select(["id"]) |> Selecto.as_of("yesterday")
       assert {:ok, _} = Selecto.execute(read, opts)
       {result, frames} = WireTrace.frames(fn -> Selecto.execute(read, opts) end)
       assert {:ok, {[[1]], _, _}} = result
@@ -402,7 +402,7 @@ defmodule SelectoDBPostgreSQL.ReadClockReadOnlyIntegrationTest do
   end
 
   test "ordinary generated clock reads keep their wire shape", ctx do
-    read = engine(ctx.pool, ctx.table) |> Selecto.select(["id"])
+    read = engine(ctx.pool, ctx.table) |> Selecto.select(["id"]) |> Selecto.as_of("yesterday")
     assert {:ok, _} = Selecto.execute(read)
     {result, frames} = WireTrace.frames(fn -> Selecto.execute(read) end)
     assert {:ok, {[[1]], _, _}} = result
@@ -441,5 +441,17 @@ defmodule SelectoDBPostgreSQL.ReadClockReadOnlyIntegrationTest do
           run.(Repo)
       end
     end
+  end
+
+  test "a read that uses no clock is one round trip, with no transaction", ctx do
+    read = engine(ctx.pool, ctx.table) |> Selecto.select(["id"]) |> Selecto.filter([{"id", 1}])
+    assert {:ok, _} = Selecto.execute(read)
+    {result, frames} = WireTrace.frames(fn -> Selecto.execute(read) end)
+    assert {:ok, {[[1]], _, _}} = result
+    assert length(frames) == 1
+
+    {result, calls} = WireTrace.calls(fn -> Selecto.execute(read) end)
+    assert {:ok, {[[1]], _, _}} = result
+    refute Enum.any?(calls, &(IO.iodata_to_binary(&1) =~ ~r/BEGIN|TimeZone|CURRENT_DATE/i))
   end
 end

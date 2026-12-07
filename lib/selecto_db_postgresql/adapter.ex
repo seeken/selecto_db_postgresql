@@ -2630,6 +2630,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
   @impl true
   def supports?(:db_context), do: true
 
+  # Rendering takes the zone and today from the operation, never from the query;
+  # preparing a read sends no SQL, and encoding and decoding use neither.
+  def supports?(:read_clock_independence), do: true
+
   def supports?(feature) do
     feature in [
       :cte,
