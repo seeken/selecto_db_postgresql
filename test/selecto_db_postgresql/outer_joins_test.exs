@@ -23,7 +23,7 @@ defmodule SelectoDBPostgreSQL.OuterJoinsTest do
       |> then(fn {sql, aliases, params} -> {sql, params, aliases} end)
 
     assert sql =~
-             ~r/right join \(select \* from "?oj_customers"? "?buyer_row"? where "?buyer_row"?\."?active"? = \$1\) "?buyer_row"? on "?buyer_row"?\."?id"? = "?selecto_root"?\."?customer_id"?/
+             ~r/right join \(select \* from "?oj_customers"? "?buyer_row"? where "?buyer_row"?\.active = \$1\) "?buyer_row"? on "?buyer_row"?\.id = "?selecto_root"?\.customer_id/
 
     assert params == [1]
   end

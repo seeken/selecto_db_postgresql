@@ -112,7 +112,9 @@ defmodule SelectoDBPostgreSQL.GeneratedNamesIntegrationTest do
     engine =
       Selecto.configure!(
         domain("generated_names", ["plain_col", "user", "MixedCase"]),
-        connection, adapter: Adapter)
+        connection,
+        adapter: Adapter
+      )
 
     {sql, _params} =
       engine
@@ -148,6 +150,43 @@ defmodule SelectoDBPostgreSQL.GeneratedNamesIntegrationTest do
 
       assert {:ok, {[[7, ^table]], _, _}} = Selecto.execute(query), table
       assert elem(Selecto.to_sql(query), 0) =~ ~s|from #{quoted(table)} selecto_root|
+    end
+  end
+
+  # On earlier releases a join named with one of these keywords was written
+  # bare as its alias, a syntax error on PostgreSQL.
+  test "a join named with a keyword reads its rows", %{connection: connection} do
+    create!(connection, "join_owner", ["label"])
+    create!(connection, "join_target", ["label"])
+    Postgrex.query!(connection, "ALTER TABLE join_owner ADD COLUMN target_id integer", [])
+    Postgrex.query!(connection, "INSERT INTO join_target VALUES (5, 'target')", [])
+    Postgrex.query!(connection, "INSERT INTO join_owner VALUES (1, 'owner', 5)", [])
+
+    for name <- ["desc", "window", "analyse", "current_user", "lateral"] do
+      field = String.to_atom(name)
+      target = domain("join_target", ["label"]).source
+
+      domain =
+        domain("join_owner", ["label", "target_id"])
+        |> put_in([:source, :associations], %{
+          field => %{
+            queryable: :targets,
+            field: field,
+            owner_key: :target_id,
+            related_key: :id,
+            cardinality: :one
+          }
+        })
+        |> Map.put(:schemas, %{targets: target})
+        |> Map.put(:joins, %{field => %{type: :left, name: name}})
+
+      query =
+        domain
+        |> Selecto.configure!(connection, adapter: Adapter)
+        |> Selecto.select(["id", name <> ".label"])
+
+      assert {:ok, {[[1, "target"]], _, _}} = Selecto.execute(query), name
+      assert elem(Selecto.to_sql(query), 0) =~ ~s|left join join_target #{quoted(name)} on|
     end
   end
 
