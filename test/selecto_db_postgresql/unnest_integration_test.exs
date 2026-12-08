@@ -57,8 +57,8 @@ defmodule SelectoDBPostgreSQL.UnnestIntegrationTest do
       |> Selecto.filter({"active", true})
 
     {sql, params} = Selecto.to_sql(query)
-    assert sql =~ "AS product_tag(value)"
-    assert sql =~ "product_tag.value"
+    assert sql =~ ~s|AS product_tag("value")|
+    assert sql =~ ~s|product_tag."value"|
     assert params == [true]
     statement = Postgrex.prepare!(connection, "unnest_without_ordinality", sql)
 
@@ -78,7 +78,7 @@ defmodule SelectoDBPostgreSQL.UnnestIntegrationTest do
       |> Selecto.order_by("product_tag_ordinality")
 
     {sql, params} = Selecto.to_sql(query)
-    assert sql =~ "WITH ORDINALITY AS product_tag(value, position)"
+    assert sql =~ ~s|WITH ORDINALITY AS product_tag("value", "position")|
     statement = Postgrex.prepare!(connection, "unnest_with_ordinality", sql)
 
     assert %{rows: [["Atlas", "sql", 1], ["Atlas", "typed", 2]]} =

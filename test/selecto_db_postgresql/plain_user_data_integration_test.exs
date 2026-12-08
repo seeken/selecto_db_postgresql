@@ -509,7 +509,7 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
           string: "text"
         }[type]
 
-      assert IO.iodata_to_binary(frames) =~ ~r/"code" = \$\d+::#{cast}/
+      assert IO.iodata_to_binary(frames) =~ ~r/\bcode = \$\d+::#{cast}/
     end
 
     assert {:error, error} = result

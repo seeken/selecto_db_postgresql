@@ -26,7 +26,7 @@ defmodule SelectoDBPostgreSQL.DialectTest do
     assert {:ok, rendered} = Dialect.render_table_function_join(join, %{})
 
     assert sql(rendered) ==
-             ~s|CROSS JOIN LATERAL UNNEST("selecto_root"."tags") AS product_tag(value)|
+             ~s|CROSS JOIN LATERAL UNNEST("selecto_root"."tags") AS product_tag("value")|
   end
 
   test "lateral subqueries retain their published output column names" do
@@ -65,7 +65,7 @@ defmodule SelectoDBPostgreSQL.DialectTest do
     assert {:ok, rendered} = Dialect.render_table_function_join(join, %{})
 
     assert sql(rendered) ==
-             ~s|CROSS JOIN LATERAL UNNEST("selecto_root"."tags") WITH ORDINALITY AS product_tag(value, position)|
+             ~s|CROSS JOIN LATERAL UNNEST("selecto_root"."tags") WITH ORDINALITY AS product_tag("value", "position")|
   end
 
   test "an arbitrary function's ordinality cannot guess its output signature" do

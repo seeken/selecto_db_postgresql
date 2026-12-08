@@ -60,7 +60,12 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
     ]
 
     for {function, arity} <- @delegate.__info__(:functions),
-        {function, arity} not in [prepare_read: 2, execute: 4, read_clock_independence: 0] do
+        {function, arity} not in [
+          prepare_read: 2,
+          execute: 4,
+          read_clock_independence: 0,
+          bare_sql_names: 0
+        ] do
       args = Macro.generate_arguments(arity, __MODULE__)
 
       def unquote(function)(unquote_splicing(args)),
@@ -68,6 +73,9 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
     end
 
     def read_clock_independence, do: __MODULE__
+    # Its compiles below go through the adapter it wraps, so it writes names
+    # the same way to keep their text comparable.
+    def bare_sql_names, do: __MODULE__
 
     def prepare_read(query, connection) do
       Process.put(__MODULE__, query)

@@ -710,12 +710,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     |> Enum.map_join(".", &quote_identifier/1)
   end
 
-  defp quote_identifier(identifier) do
-    identifier
-    |> to_string()
-    |> String.replace("\"", "\"\"")
-    |> then(&"\"#{&1}\"")
-  end
+  defp quote_identifier(identifier), do: SelectoDBPostgreSQL.Adapter.sql_name(identifier)
 
   defp quote_field(field, opts) do
     case Keyword.get(opts, :predicate_relation_alias) do

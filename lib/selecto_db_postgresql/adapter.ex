@@ -2631,6 +2631,17 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def placeholder(index), do: ["$", Integer.to_string(index)]
 
   @impl true
+  def bare_sql_names, do: __MODULE__
+
+  @doc false
+  # A name as this adapter's generated SQL writes it: bare when
+  # Selecto.SqlName allows, quoted otherwise. quote_identifier/1 always quotes.
+  def sql_name(identifier) do
+    identifier = to_string(identifier)
+    if Selecto.SqlName.bare?(identifier), do: identifier, else: quote_identifier(identifier)
+  end
+
+  @impl true
   def quote_identifier(identifier) when is_binary(identifier) do
     escaped = String.replace(identifier, "\"", "\"\"")
     "\"#{escaped}\""

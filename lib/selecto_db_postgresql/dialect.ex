@@ -1226,9 +1226,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
   defp portable_alias(identifier) do
     identifier = to_string(identifier)
 
-    if Regex.match?(~r/\A[a-z_][a-z0-9_]*\z/, identifier),
-      do: identifier,
-      else: SelectoDBPostgreSQL.Adapter.quote_identifier(identifier)
+    SelectoDBPostgreSQL.Adapter.sql_name(identifier)
   end
 
   @impl true
@@ -1375,7 +1373,7 @@ defmodule SelectoDBPostgreSQL.Dialect do
   defp operation_pairs(operation),
     do: Map.get(operation.options || %{}, :pairs_sql) || object_pairs(operation.value)
 
-  defp quote_field(field), do: SelectoDBPostgreSQL.Adapter.quote_identifier(field)
+  defp quote_field(field), do: SelectoDBPostgreSQL.Adapter.sql_name(field)
 
   defp object_pairs(pairs) when is_list(pairs) do
     pairs
@@ -1423,13 +1421,13 @@ defmodule SelectoDBPostgreSQL.Dialect do
     )
   end
 
-  defp qualified_column(column, nil), do: SelectoDBPostgreSQL.Adapter.quote_identifier(column)
+  defp qualified_column(column, nil), do: SelectoDBPostgreSQL.Adapter.sql_name(column)
 
   defp qualified_column(column, table_alias) do
     [
-      SelectoDBPostgreSQL.Adapter.quote_identifier(table_alias),
+      SelectoDBPostgreSQL.Adapter.sql_name(table_alias),
       ".",
-      SelectoDBPostgreSQL.Adapter.quote_identifier(column)
+      SelectoDBPostgreSQL.Adapter.sql_name(column)
     ]
   end
 

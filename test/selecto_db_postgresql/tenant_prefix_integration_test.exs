@@ -638,7 +638,7 @@ defmodule SelectoDBPostgreSQL.TenantPrefixIntegrationTest do
 
     assert rows(joined) == [["tenant_a", "tenant_a_child"]]
     {sql, _} = Selecto.to_sql(joined)
-    assert sql =~ ~s|"#{ctx.a}".#{function}(|
+    assert sql =~ ~s|#{ctx.a}.#{function}(|
 
     member_domain =
       ctx.domain

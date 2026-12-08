@@ -15,13 +15,13 @@ defmodule SelectoDBPostgreSQL.GraphCompilerTest do
     assert preview.metadata.merge_nodes == ["items"]
 
     merge = Enum.at(preview.statements, 1)
-    assert merge.text =~ "MERGE INTO \"order_items\" AS target"
-    assert merge.text =~ ~s|ON target."id" = source."id"|
-    assert merge.text =~ ~s|source."__selecto_existing" = FALSE|
+    assert merge.text =~ "MERGE INTO order_items AS target"
+    assert merge.text =~ ~s|ON target.id = source.id|
+    assert merge.text =~ ~s|source.__selecto_existing = FALSE|
     assert merge.text =~ "$1::text, $2::bool, $3::int8"
     refute merge.text =~ "pg_catalog."
     refute merge.text =~ "OPERATOR("
-    assert merge.text =~ ~s|WHEN MATCHED AND source."__selecto_existing" AND|
+    assert merge.text =~ ~s|WHEN MATCHED AND source.__selecto_existing AND|
     assert merge.text =~ "WHEN NOT MATCHED"
     assert merge.text =~ "WHEN NOT MATCHED BY SOURCE"
     assert merge.text =~ "merge_action()"
@@ -38,9 +38,9 @@ defmodule SelectoDBPostgreSQL.GraphCompilerTest do
       assert length(preview.statements) == 4
       refute Enum.any?(preview.statements, &String.contains?(&1.text, "MERGE INTO"))
 
-      assert Enum.at(preview.statements, 1).text =~ "UPDATE \"order_items\""
-      assert Enum.at(preview.statements, 2).text =~ "INSERT INTO \"order_items\""
-      assert Enum.at(preview.statements, 3).text =~ "DELETE FROM \"order_items\""
+      assert Enum.at(preview.statements, 1).text =~ "UPDATE order_items "
+      assert Enum.at(preview.statements, 2).text =~ "INSERT INTO order_items "
+      assert Enum.at(preview.statements, 3).text =~ "DELETE FROM order_items "
     end
   end
 

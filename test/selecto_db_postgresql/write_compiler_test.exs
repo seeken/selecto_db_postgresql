@@ -31,7 +31,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              Adapter.preview_write(:unused, command, context: %{tenant_id: 7})
 
     assert sql ==
-             "INSERT INTO \"items\" (\"name\", \"tenant_id\") VALUES ($1, $2) RETURNING \"id\""
+             "INSERT INTO items (\"name\", tenant_id) VALUES ($1, $2) RETURNING id"
   end
 
   test "requires a predicate for updates and compiles tenant context as a bound parameter" do
@@ -40,7 +40,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
     assert {:ok, %{statements: [%{text: sql, params: ["renamed", 7]}]}} =
              Adapter.preview_write(:unused, command, context: %{tenant_id: 7})
 
-    assert sql == "UPDATE \"items\" SET \"name\" = $1 WHERE \"tenant_id\" = $2"
+    assert sql == "UPDATE items SET \"name\" = $1 WHERE tenant_id = $2"
   end
 
   test "compiles a non-empty IN predicate with one parameter per target id" do
@@ -62,7 +62,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              Adapter.preview_write(:unused, command)
 
     assert sql ==
-             "UPDATE \"items\" SET \"state\" = $1 WHERE (\"id\" IN ($2, $3, $4) AND \"state\" = $5)"
+             "UPDATE items SET state = $1 WHERE (id IN ($2, $3, $4) AND state = $5)"
 
     assert params == ["archived", 41, 42, 43, "done"]
   end
@@ -83,7 +83,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              Adapter.preview_write(:unused, command)
 
     assert sql ==
-             "UPDATE \"items\" SET \"state\" = $1, \"archived_at\" = CURRENT_TIMESTAMP WHERE \"id\" = $2"
+             "UPDATE items SET state = $1, archived_at = CURRENT_TIMESTAMP WHERE id = $2"
 
     assert params == ["archived", 41]
   end
@@ -104,7 +104,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              Adapter.preview_write(:unused, command)
 
     assert sql ==
-             "INSERT INTO \"items\" (\"name\", \"inserted_at\", \"quantity\") VALUES ($1, CURRENT_TIMESTAMP, $2)"
+             "INSERT INTO items (\"name\", inserted_at, quantity) VALUES ($1, CURRENT_TIMESTAMP, $2)"
   end
 
   test "fails closed for missing tenant context and raw SQL" do
@@ -247,7 +247,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              Adapter.preview_write(:unused, command)
 
     assert sql ==
-             "INSERT INTO \"items\" (\"external_id\", \"name\") VALUES ($1, $2) ON CONFLICT (\"external_id\") DO UPDATE SET \"name\" = EXCLUDED.\"name\""
+             "INSERT INTO items (external_id, \"name\") VALUES ($1, $2) ON CONFLICT (external_id) DO UPDATE SET \"name\" = EXCLUDED.\"name\""
   end
 
   test "fails closed when an upsert lacks a domain-governed update field list" do
@@ -277,7 +277,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
     assert {:ok, %{statements: [%{text: sql}]}} = Adapter.preview_write(:unused, command)
 
     assert sql ==
-             "INSERT INTO \"items\" (\"external_id\") VALUES ($1) ON CONFLICT (\"external_id\") DO NOTHING"
+             "INSERT INTO items (external_id) VALUES ($1) ON CONFLICT (external_id) DO NOTHING"
   end
 
   test "rejects governed upsert update fields that were not assigned" do
@@ -316,7 +316,7 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              Adapter.preview_write(:unused, command)
 
     assert sql ==
-             "INSERT INTO \"items\" (\"name\", \"account_id\") SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM \"accounts\" WHERE \"id\" = $3)"
+             "INSERT INTO items (\"name\", account_id) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = $3)"
   end
 
   test "portable ISO dates become driver values only for domain-typed assignments and predicates" do

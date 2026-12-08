@@ -71,7 +71,7 @@ defmodule SelectoDBPostgreSQL.Mutation do
              ) do
         text = "CAST(" <> compiled.text <> " AS " <> type <> ")"
         text = if collation, do: text <> " COLLATE " <> collation, else: text
-        text = text <> " AS " <> Adapter.quote_identifier(field)
+        text = text <> " AS " <> Adapter.sql_name(field)
         {:cont, {:ok, texts ++ [text], params ++ compiled.params}}
       else
         _ -> {:halt, invalid()}
