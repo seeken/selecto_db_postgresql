@@ -2643,8 +2643,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   @impl true
   def quote_identifier(identifier) when is_binary(identifier) do
-    escaped = String.replace(identifier, "\"", "\"\"")
-    "\"#{escaped}\""
+    # Runs for every quoted name of every compile: copy once when there is no
+    # quote to double.
+    case :binary.match(identifier, "\"") do
+      :nomatch -> <<?", identifier::binary, ?">>
+      _found -> <<?", :binary.replace(identifier, "\"", "\"\"", [:global])::binary, ?">>
+    end
   end
 
   def quote_identifier(identifier), do: identifier |> to_string() |> quote_identifier()
