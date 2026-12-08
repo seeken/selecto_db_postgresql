@@ -3,6 +3,8 @@
 V 0.6.0 - 2026-12-14
 ----------
 
+- Generated reads and writes write a name bare when it is lower-case letters, digits and underscores, does not start with a digit, and is not a keyword of PostgreSQL, DuckDB or SQLite; every other name is quoted. A table named with a keyword such as `desc`, `window`, `analyse` or `current_user` now reads its rows; it failed, or read the function of that name. Rows, columns and refusals are unchanged. DDL, catalog lookups, settings and role statements still quote every name, and `quote_identifier/1` still always quotes. An adapter that wraps this one quotes every name unless it declares `bare_sql_names/0` itself (see `Selecto.DB.Adapter`).
+
 - A read with no time zone set no longer asks the session for its zone and date when nothing in it uses them. A plain read is one round trip again, with no transaction. It may still take 30 seconds or its `timeout:`, whatever the driver's own limit. An adapter of your own that wraps this one keeps asking, unless it declares `read_clock_independence/0` itself (see `Selecto.DB.Adapter`).
 
 - A read with no time zone set through an Ecto repository now gets the whole of a `timeout:` longer than the repository's. It was cut at the repository's `:timeout`, 15 seconds by default.
