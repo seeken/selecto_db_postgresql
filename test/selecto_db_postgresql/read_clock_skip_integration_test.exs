@@ -283,6 +283,8 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
   test "a telemetry handler may read during a compile", %{table: table} do
     pool = start_pool(pool_size: 1)
     Postgrex.query!(pool, "UPDATE #{table} SET at = '2026-12-05 20:00+00' WHERE id < 4", [])
+    # The other rows are dated from the day the test runs; keep them off the day read below.
+    Postgrex.query!(pool, "UPDATE #{table} SET at = '2026-11-01 12:00+00' WHERE id >= 4", [])
 
     day =
       pool
