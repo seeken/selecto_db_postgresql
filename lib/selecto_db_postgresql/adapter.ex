@@ -4718,6 +4718,14 @@ defmodule SelectoDBPostgreSQL.Adapter do
             do: unique_key_columns(Map.get(native, :detail))
           ),
         table: Map.get(native, :table),
+        # The schema of `table`, as the server reports it. A table of that
+        # name in another schema is another relation.
+        schema: Map.get(native, :schema),
+        # Whether the statement itself raised the error: the server attaches
+        # a CONTEXT to an error raised inside a function, a trigger or a
+        # remote command the statement called, and none to the statement's
+        # own. Only the presence of the CONTEXT is read, never its text.
+        direct?: is_nil(Map.get(native, :where)),
         recoverable?: true
       }
 
@@ -4756,8 +4764,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # double-quoted with "" for a quote, and names are separated by ", ".
   # Anything else yields nil instead of a guess: an expression key
   # ("lower(name)", "(a + b)"), a DETAIL in another language, and no DETAIL
-  # at all (the server sends none when the role may not read every key column
-  # or the table has row-level security).
+  # at all (the server sends none when row-level security applies to the
+  # connected role or the role may not read every key column).
   @spec unique_key_columns(term()) :: [String.t()] | nil
   def unique_key_columns("Key (" <> rest), do: key_columns(rest, [])
   def unique_key_columns(_detail), do: nil

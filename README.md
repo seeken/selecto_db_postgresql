@@ -381,21 +381,42 @@ ASM001 observer to validate and normalize real driver receipts without a reread.
 
 A write the database refuses with a unique, not-null, foreign-key or check
 violation (SQLSTATE 23505, 23502, 23503, 23514) returns
-`:native_constraint_violation`. Its details carry the `category`, the
-server's `constraint`, `table` and `column` fields, and `columns`: for a
-unique violation, the violated key's columns in key order, otherwise `nil`.
-The columns are read from the start of the server's DETAIL
-(`Key (tenant_id, sku)=(7, A) already exists.`), one name at a time up to the
-`)=(` that ends the list, so a conflicting value, which the server prints
-unescaped after it, cannot change them. A name is bare (lower-case letters,
-digits and underscores) or double-quoted; a quoted name is returned without
-its quotes. `columns` is `nil` whenever the list is not plain names: a key
-over an expression, a DETAIL in another language (`lc_messages`), or no
-DETAIL at all, which is what the server sends when the role may not read
-every key column or the table has row-level security. No value, statement or
-message text is in the details. Only schema-authored text (a trigger's
-`RAISE ... USING ERRCODE = 'unique_violation', DETAIL = ...`) could imitate
-the DETAIL.
+`:native_constraint_violation`. Any other SQLSTATE of class 23, including
+23001 (restrict violation) and 23P01 (exclusion violation), stays an
+unclassified write failure. The details carry:
+
+- `category`, and the server's own error fields `constraint`, `schema`,
+  `table` and `column`, as sent (`nil` when the server sent none). `schema`
+  is the schema of `table`: a table of that name in another schema is
+  another relation. A partitioned table reports the partition that holds the
+  row. A temporary table reports its session's `pg_temp_N`.
+- `columns`: for a unique violation, the violated key's columns in key
+  order; `nil` for the other classes. This is the one member read from
+  message text. It is read from the start of the server's DETAIL
+  (`Key (tenant_id, sku)=(7, A) already exists.`), one name at a time up to
+  the `)=(` that ends the list, so a conflicting value, which the server
+  prints unescaped after it, cannot change it, and only the names are kept.
+  A name is bare (lower-case letters, digits and underscores) or
+  double-quoted; a quoted name is returned without its quotes. `columns` is
+  `nil` whenever the list is not plain names: a key over an expression, a
+  DETAIL in another language (`lc_messages`), or no DETAIL at all. The
+  server sends no DETAIL when row-level security applies to the connected
+  role (it does send it to the table's owner, a superuser or a role that
+  bypasses row-level security) or when the role may not read every key
+  column.
+- `direct?`: `true` when the server attached no CONTEXT to the error, which
+  means the write statement itself raised it; `false` when it was raised
+  inside a function, a trigger or a remote command the statement called.
+  Only the presence of the CONTEXT is read, never its text. An error that is
+  not the statement's own may be about any relation, and a trigger can raise
+  the same SQLSTATE with a `DETAIL`, `SCHEMA`, `TABLE` and `COLUMN` of its
+  own making (`RAISE ... USING ERRCODE = 'unique_violation', DETAIL = ...`),
+  so a caller that names columns to an end user should require `direct?`,
+  as selecto_api does.
+
+Nothing else of the server's message reaches the details: not the primary
+message, not the values in the DETAIL, not the CONTEXT text, not the
+statement.
 
 ## What the host must provide
 

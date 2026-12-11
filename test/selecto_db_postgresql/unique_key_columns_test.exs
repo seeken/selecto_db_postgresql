@@ -1,7 +1,9 @@
 defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
   @moduledoc """
   The columns of a violated unique key in a classified write error: read from
-  the start of the server's DETAIL, never from the conflicting values.
+  the start of the server's DETAIL, never from the conflicting values. Also
+  the relation the server names (schema and table) and whether the statement
+  itself raised the error.
   """
 
   use ExUnit.Case, async: false
@@ -84,6 +86,16 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
       Process.unlink(connection)
       on_exit(fn -> if Process.alive?(connection), do: GenServer.stop(connection) end)
 
+      Postgrex.query!(connection, "CREATE TEMP TABLE ukc_tools (id integer PRIMARY KEY)", [])
+
+      Postgrex.query!(
+        connection,
+        "CREATE TEMP TABLE ukc_audit (sku text UNIQUE, name text NOT NULL)",
+        []
+      )
+
+      Postgrex.query!(connection, "INSERT INTO ukc_audit VALUES ('taken', 'x')", [])
+
       Postgrex.query!(
         connection,
         """
@@ -95,6 +107,7 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
           "order" text,
           name text NOT NULL,
           note text,
+          tool_id integer REFERENCES ukc_tools (id),
           CONSTRAINT ukc_items_tenant_sku UNIQUE (tenant_id, sku),
           CONSTRAINT ukc_items_mixed UNIQUE ("MixedCase"),
           CONSTRAINT ukc_items_keyword UNIQUE ("order", note),
@@ -111,7 +124,7 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
 
       Postgrex.query!(
         connection,
-        "INSERT INTO ukc_items VALUES (1, 7, 'A', 'M', 'o', 'first', 'n')"
+        "INSERT INTO ukc_items VALUES (1, 7, 'A', 'M', 'o', 'first', 'n', NULL)"
       )
 
       %{connection: connection}
@@ -138,6 +151,9 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
 
       assert details.category == :unique_violation
       assert details.table == "ukc_items"
+      # A temporary table's schema, as the server names it.
+      assert details.schema =~ ~r/\Apg_temp_[0-9]+\z/
+      assert details.direct? == true
       assert details.column == nil
       details
     end
@@ -234,8 +250,11 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
                table: "ukc_items",
                column: "name",
                columns: nil,
-               constraint: nil
+               constraint: nil,
+               direct?: true
              } = details
+
+      assert details.schema =~ ~r/\Apg_temp_[0-9]+\z/
 
       assert {:error, %Error{type: :native_constraint_violation, details: details}} =
                insert(connection, %{"name" => ""})
@@ -245,8 +264,92 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
                table: "ukc_items",
                column: nil,
                columns: nil,
-               constraint: "ukc_items_named"
+               constraint: "ukc_items_named",
+               direct?: true
              } = details
+
+      # The server's DETAIL here is `Key (tool_id)=(99) is not present in
+      # table "ukc_tools".`: a key list, but not of a violated unique key.
+      assert {:error, %Error{type: :native_constraint_violation, details: details}} =
+               insert(connection, %{"tool_id" => 99})
+
+      assert %{
+               category: :foreign_key_violation,
+               table: "ukc_items",
+               column: nil,
+               columns: nil,
+               constraint: "ukc_items_tool_id_fkey"
+             } = details
+    end
+
+    test "a violation raised inside a trigger is not the statement's own", %{
+      connection: connection
+    } do
+      Postgrex.query!(
+        connection,
+        """
+        CREATE FUNCTION pg_temp.ukc_items_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.note = 'audit-unique' THEN
+            INSERT INTO ukc_audit VALUES ('taken', 'y');
+          ELSIF NEW.note = 'audit-null' THEN
+            INSERT INTO ukc_audit VALUES ('fresh', NULL);
+          ELSIF NEW.note = 'raise' THEN
+            RAISE EXCEPTION 'imitation' USING
+              ERRCODE = 'unique_violation',
+              DETAIL = 'Key (' || NEW.sku || ')=(x) already exists.',
+              TABLE = 'ukc_items',
+              SCHEMA = 'public';
+          END IF;
+          RETURN NEW;
+        END $$
+        """,
+        []
+      )
+
+      Postgrex.query!(
+        connection,
+        "CREATE TRIGGER ukc_items_audit BEFORE INSERT ON ukc_items " <>
+          "FOR EACH ROW EXECUTE FUNCTION pg_temp.ukc_items_audit()",
+        []
+      )
+
+      assert {:error, %Error{type: :native_constraint_violation, details: details}} =
+               insert(connection, %{"note" => "audit-unique"})
+
+      assert %{
+               category: :unique_violation,
+               table: "ukc_audit",
+               columns: ["sku"],
+               direct?: false
+             } = details
+
+      assert {:error, %Error{type: :native_constraint_violation, details: details}} =
+               insert(connection, %{"note" => "audit-null"})
+
+      assert %{
+               category: :not_null_violation,
+               table: "ukc_audit",
+               column: "name",
+               direct?: false
+             } = details
+
+      # A trigger can raise the SQLSTATE with a DETAIL of its own making, and
+      # name any relation: the adapter reports what the server sent, marked
+      # as not the statement's own.
+      assert {:error, %Error{type: :native_constraint_violation, details: details}} =
+               insert(connection, %{"note" => "raise", "sku" => "name, note"})
+
+      assert %{
+               category: :unique_violation,
+               table: "ukc_items",
+               schema: "public",
+               columns: ["name", "note"],
+               direct?: false
+             } = details
+
+      refute Map.has_key?(details, :where)
+      refute inspect(details) =~ "PL/pgSQL"
     end
   end
 end
