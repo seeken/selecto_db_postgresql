@@ -381,15 +381,20 @@ ASM001 observer to validate and normalize real driver receipts without a reread.
 
 A write the database refuses with a unique, not-null, foreign-key or check
 violation (SQLSTATE 23505, 23502, 23503, 23514) returns
-`:native_constraint_violation`. Any other SQLSTATE of class 23, including
-23001 (restrict violation) and 23P01 (exclusion violation), stays an
-unclassified write failure. The details carry:
+`:native_constraint_violation`. So does SQLSTATE 23001 (restrict violation):
+PostgreSQL 18 reports with it the delete or key update that a foreign key
+declared `ON DELETE RESTRICT` or `ON UPDATE RESTRICT` refuses, which 17 and
+older report as 23503. Its `category` is `:foreign_key_violation`, as for
+23503. Any other SQLSTATE of class 23, including 23P01 (exclusion
+violation), stays an unclassified write failure. The details carry:
 
 - `category`, and the server's own error fields `constraint`, `schema`,
   `table` and `column`, as sent (`nil` when the server sent none). `schema`
   is the schema of `table`: a table of that name in another schema is
   another relation. A partitioned table reports the partition that holds the
-  row. A temporary table reports its session's `pg_temp_N`.
+  row. A temporary table reports its session's `pg_temp_N`. When a foreign
+  key refuses a delete or a key update, `table` and `constraint` are the
+  referencing table and its constraint, not the written table.
 - `columns`: for a unique violation, the violated key's columns in key
   order; `nil` for the other classes. This is the one member read from
   message text. It is read from the start of the server's DETAIL

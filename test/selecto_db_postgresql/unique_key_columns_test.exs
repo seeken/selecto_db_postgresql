@@ -282,6 +282,71 @@ defmodule SelectoDBPostgreSQL.UniqueKeyColumnsTest do
              } = details
     end
 
+    # PostgreSQL 18 reports the refusal of a RESTRICT foreign key as 23001;
+    # 17 and older report it as 23503, as every version reports NO ACTION.
+    test "a delete or key update a foreign key refuses is a foreign-key violation, " <>
+           "RESTRICT included",
+         %{connection: connection} do
+      for statement <- [
+            "CREATE TEMP TABLE ukc_pins (id integer PRIMARY KEY, tool_id integer NOT NULL " <>
+              "REFERENCES ukc_tools (id) ON DELETE RESTRICT ON UPDATE RESTRICT)",
+            "INSERT INTO ukc_tools VALUES (1), (2)",
+            "INSERT INTO ukc_pins VALUES (1, 1)",
+            # NO ACTION, the default.
+            "UPDATE ukc_items SET tool_id = 2 WHERE id = 1"
+          ],
+          do: Postgrex.query!(connection, statement, [])
+
+      %{rows: [[version]]} = Postgrex.query!(connection, "SHOW server_version_num", [])
+      restrict = if String.to_integer(version) >= 180_000, do: "23001", else: "23503"
+
+      # What the server itself says: the table is the referencing one.
+      for {id, sqlstate, table} <- [{1, restrict, "ukc_pins"}, {2, "23503", "ukc_items"}] do
+        assert {:error, %Postgrex.Error{postgres: %{pg_code: ^sqlstate, table: ^table}}} =
+                 Postgrex.query(connection, "DELETE FROM ukc_tools WHERE id = $1", [id])
+      end
+
+      write = fn operation, id ->
+        {:ok, command} =
+          Command.new(%{
+            operation: operation,
+            relation: "pg_temp.ukc_tools",
+            assignments:
+              if(operation == :update, do: [%{field: "id", value: {:literal, id + 10}}], else: []),
+            predicate: {:eq, {:field, "id"}, {:literal, id}}
+          })
+
+        Adapter.execute_write_unsafe(connection, command)
+      end
+
+      for operation <- [:delete, :update],
+          {id, table} <- [{1, "ukc_pins"}, {2, "ukc_items"}] do
+        assert {:error, %Error{type: :native_constraint_violation, details: details}} =
+                 write.(operation, id),
+               inspect({operation, id})
+
+        assert %{
+                 category: :foreign_key_violation,
+                 table: ^table,
+                 column: nil,
+                 columns: nil,
+                 recoverable?: true
+               } = details
+
+        assert details.constraint == table <> "_tool_id_fkey"
+        assert details.schema =~ ~r/\Apg_temp_[0-9]+\z/
+      end
+
+      assert [[1], [2]] ==
+               Postgrex.query!(connection, "SELECT id FROM ukc_tools ORDER BY id", []).rows
+
+      # The same writes go through once nothing references the rows.
+      Postgrex.query!(connection, "DELETE FROM ukc_pins", [])
+      Postgrex.query!(connection, "UPDATE ukc_items SET tool_id = NULL", [])
+      assert {:ok, %{affected_rows: 1}} = write.(:update, 1)
+      assert {:ok, %{affected_rows: 1}} = write.(:delete, 2)
+    end
+
     test "a violation raised inside a trigger is not the statement's own", %{
       connection: connection
     } do

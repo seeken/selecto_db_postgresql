@@ -4360,8 +4360,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp normalize_error_category(code) when code in [:unique_violation, "23505"],
     do: :unique_violation
 
-  defp normalize_error_category(code) when code in [:foreign_key_violation, "23503"],
-    do: :foreign_key_violation
+  # PostgreSQL 18 reports the refusal of a RESTRICT foreign key as 23001
+  # (restrict_violation); 17 and older report the same refusal as 23503.
+  defp normalize_error_category(code)
+       when code in [:foreign_key_violation, "23503", :restrict_violation, "23001"],
+       do: :foreign_key_violation
 
   defp normalize_error_category(code) when code in [:not_null_violation, "23502"],
     do: :not_null_violation

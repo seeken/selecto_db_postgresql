@@ -166,6 +166,63 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteTest do
       refute inspect(normalized) =~ "INSERT INTO"
     end
 
+    test "the constraint class comes from the code or the SQLSTATE, never from the message" do
+      # PostgreSQL 18 reports a RESTRICT foreign key's refusal as 23001; 17
+      # and older report it as 23503. Both are a foreign-key violation.
+      classes = [
+        {:unique_violation, "23505", :unique_violation, "unique"},
+        {:not_null_violation, "23502", :not_null_violation, "not-null"},
+        {:foreign_key_violation, "23503", :foreign_key_violation, "foreign key"},
+        {:restrict_violation, "23001", :foreign_key_violation, "foreign key"},
+        {:check_violation, "23514", :check_violation, "check"}
+      ]
+
+      for {code, sqlstate, category, words} <- classes,
+          native <- [%{code: code, pg_code: sqlstate}, %{pg_code: sqlstate}, %{code: code}] do
+        # A message of another class, as a caller's value could make it.
+        native =
+          Map.merge(native, %{
+            message: "duplicate key value violates unique constraint \"products_sku_key\"",
+            detail: "Key (sku)=(violates RESTRICT setting of foreign key constraint) exists.",
+            constraint: "products_owner_fkey",
+            table: "products"
+          })
+
+        normalized = Adapter.normalize_error(%Postgrex.Error{postgres: native})
+
+        assert %Selecto.Error{
+                 type: :query_error,
+                 details: %{category: ^category, constraint: "products_owner_fkey"} = details
+               } = normalized,
+               inspect(native)
+
+        assert normalized.message == "PostgreSQL rejected the query: #{words} constraint violated"
+        assert details.code == native[:code]
+        assert details.sqlstate == native[:pg_code]
+        assert details.recoverable? == (category != :check_violation)
+        refute inspect(normalized) =~ "RESTRICT"
+      end
+
+      # Every other state of class 23 stays unclassified, and so does the
+      # 18 wording without a code.
+      for native <- [
+            %{code: :exclusion_violation, pg_code: "23P01"},
+            %{code: :integrity_constraint_violation, pg_code: "23000"},
+            %{pg_code: "23999"},
+            %{
+              message:
+                "update or delete on table \"parent\" violates RESTRICT setting of " <>
+                  "foreign key constraint \"child_parent_id_fkey\" on table \"child\""
+            }
+          ] do
+        assert %Selecto.Error{
+                 message: "PostgreSQL query failed",
+                 details: %{category: :database_error, recoverable?: false}
+               } = Adapter.normalize_error(%Postgrex.Error{postgres: native}),
+               inspect(native)
+      end
+    end
+
     test "query exceptions and connection exits are reduced to a category" do
       assert %Selecto.Error{
                message: "PostgreSQL query failed",
