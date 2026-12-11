@@ -379,6 +379,24 @@ The adapter checks every receipt and removes that last field by position before
 returning public rows. This stable private name also permits the Elixir-specific
 ASM001 observer to validate and normalize real driver receipts without a reread.
 
+A write the database refuses with a unique, not-null, foreign-key or check
+violation (SQLSTATE 23505, 23502, 23503, 23514) returns
+`:native_constraint_violation`. Its details carry the `category`, the
+server's `constraint`, `table` and `column` fields, and `columns`: for a
+unique violation, the violated key's columns in key order, otherwise `nil`.
+The columns are read from the start of the server's DETAIL
+(`Key (tenant_id, sku)=(7, A) already exists.`), one name at a time up to the
+`)=(` that ends the list, so a conflicting value, which the server prints
+unescaped after it, cannot change them. A name is bare (lower-case letters,
+digits and underscores) or double-quoted; a quoted name is returned without
+its quotes. `columns` is `nil` whenever the list is not plain names: a key
+over an expression, a DETAIL in another language (`lc_messages`), or no
+DETAIL at all, which is what the server sends when the role may not read
+every key column or the table has row-level security. No value, statement or
+message text is in the details. Only schema-authored text (a trigger's
+`RAISE ... USING ERRCODE = 'unique_violation', DETAIL = ...`) could imitate
+the DETAIL.
+
 ## What the host must provide
 
 Selecto's statements run in the host's session, under its settings, and

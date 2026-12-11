@@ -4713,6 +4713,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
         category: category,
         constraint: Map.get(native, :constraint),
         column: Map.get(native, :column),
+        columns:
+          if(category == :unique_violation,
+            do: unique_key_columns(Map.get(native, :detail))
+          ),
         table: Map.get(native, :table),
         recoverable?: true
       }
@@ -4738,6 +4742,55 @@ defmodule SelectoDBPostgreSQL.Adapter do
       end
     end
   end
+
+  @doc false
+  # The columns of a violated unique key, in key order, from the server's
+  # DETAIL ("Key (a, b)=(1, 2) already exists."), or nil.
+  #
+  # The server writes the key's column list first and the conflicting values
+  # after it, and it does not escape the values. The list is therefore read
+  # from the start of the text only, one name at a time, up to the first
+  # ")=(" that follows a complete name: nothing in the values can add, remove
+  # or rename a column. A name is bare (lower-case letters, digits and
+  # underscores, as the server writes a name it does not quote) or
+  # double-quoted with "" for a quote, and names are separated by ", ".
+  # Anything else yields nil instead of a guess: an expression key
+  # ("lower(name)", "(a + b)"), a DETAIL in another language, and no DETAIL
+  # at all (the server sends none when the role may not read every key column
+  # or the table has row-level security).
+  @spec unique_key_columns(term()) :: [String.t()] | nil
+  def unique_key_columns("Key (" <> rest), do: key_columns(rest, [])
+  def unique_key_columns(_detail), do: nil
+
+  defp key_columns(rest, columns) do
+    case unique_key_column(rest) do
+      {:ok, column, ", " <> rest} -> key_columns(rest, [column | columns])
+      {:ok, column, ")=(" <> _values} -> Enum.reverse([column | columns])
+      _ -> nil
+    end
+  end
+
+  defp unique_key_column(<<?", rest::binary>>), do: quoted_key_column(rest, [])
+
+  defp unique_key_column(rest) do
+    case Regex.run(~r/\A[a-z_][a-z0-9_]*/, rest) do
+      [column] ->
+        {:ok, column, binary_part(rest, byte_size(column), byte_size(rest) - byte_size(column))}
+
+      nil ->
+        :error
+    end
+  end
+
+  defp quoted_key_column(<<?", ?", rest::binary>>, acc), do: quoted_key_column(rest, [acc, ?"])
+
+  defp quoted_key_column(<<?", rest::binary>>, acc) when acc != [],
+    do: {:ok, IO.iodata_to_binary(acc), rest}
+
+  defp quoted_key_column(<<char::utf8, rest::binary>>, acc) when char != ?",
+    do: quoted_key_column(rest, [acc, <<char::utf8>>])
+
+  defp quoted_key_column(_rest, _acc), do: :error
 
   defp matching_native_constraint(%Command{native_constraints: constraints}, category, constraint)
        when is_list(constraints) and is_binary(constraint) do
