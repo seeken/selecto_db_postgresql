@@ -882,8 +882,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp local_encoding(%{parameters: parameters}) when is_function(parameters, 0) do
     case parameters.() do
-      %{"client_encoding" => encoding} when is_binary(encoding) -> {:ok, encoding}
-      _other -> :unknown
+      %{"client_encoding" => encoding} = params when is_binary(encoding) ->
+        if is_binary(params["TimeZone"]) and
+             function_exported?(Selecto.ReadClock, :record_session_timezone, 1) do
+          Selecto.ReadClock.record_session_timezone(params["TimeZone"])
+        end
+
+        {:ok, encoding}
+
+      _other ->
+        :unknown
     end
   rescue
     _exception -> :unknown
@@ -895,6 +903,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   # ParameterStatus can preserve an accepted alias such as UNICODE, whereas
   # pg_client_encoding() always returns its canonical name.
+  defp local_utf8("UTF8"), do: :ok
+  defp local_utf8("UNICODE"), do: :ok
+  defp local_utf8("utf8"), do: :ok
+  defp local_utf8("unicode"), do: :ok
+
   defp local_utf8(encoding) do
     if utf8_name?(encoding), do: :ok, else: utf8(:refused)
   end
@@ -941,20 +954,38 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # sent when the driver knows the encoding.
   defp open_host_read(guard, ms, %{db_context: context} = plan) when not is_nil(context) do
     context = Map.put(context, :read_only?, Map.get(plan, :read_only?, false))
-    SelectoDBPostgreSQL.DBContext.host_read(guard, context, Map.get(plan, :connection), ms)
+
+    with {:ok, _} = ok <-
+           SelectoDBPostgreSQL.DBContext.host_read(guard, context, Map.get(plan, :connection), ms) do
+      record_plan_timezone(plan)
+      ok
+    end
   end
 
-  defp open_host_read(guard, ms, %{read_only?: true}) do
+  defp open_host_read(guard, ms, %{read_only?: true} = plan) do
     # Arm the clock's own transaction in the same statement as its deadline.
     # A plain generated read needs neither setting and retains its wire shape.
-    open_host_read(guard, ms, ", pg_catalog.set_config('transaction_read_only', 'on', true)")
+    with {:ok, _} = ok <-
+           open_host_read(
+             guard,
+             ms,
+             ", pg_catalog.set_config('transaction_read_only', 'on', true)"
+           ) do
+      record_plan_timezone(plan)
+      ok
+    end
   end
 
   defp open_host_read(guard, nil, plan) when is_map(plan) do
     with :ok <- session_encoding(guard, plan), do: {:ok, nil}
   end
 
-  defp open_host_read(guard, ms, plan) when is_map(plan), do: open_host_read(guard, ms)
+  defp open_host_read(guard, ms, plan) when is_map(plan) do
+    with {:ok, _} = ok <- open_host_read(guard, ms) do
+      record_plan_timezone(plan)
+      ok
+    end
+  end
 
   defp open_host_read(guard, ms, read_only_sql) when is_binary(read_only_sql) do
     {columns, params} =
@@ -978,6 +1009,26 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp open_host_read(guard, ms), do: open_host_read(guard, ms, "")
+
+  defp record_plan_timezone(%{parameters: parameters}) when is_function(parameters, 0) do
+    case parameters.() do
+      %{"TimeZone" => zone} when is_binary(zone) ->
+        if function_exported?(Selecto.ReadClock, :record_session_timezone, 1) do
+          Selecto.ReadClock.record_session_timezone(zone)
+        end
+
+        :ok
+
+      _other ->
+        :ok
+    end
+  rescue
+    _exception -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp record_plan_timezone(_plan), do: :ok
 
   defp prior_read_deadline([prior, _armed]) when is_binary(prior), do: {:ok, prior}
   defp prior_read_deadline([]), do: {:ok, nil}
