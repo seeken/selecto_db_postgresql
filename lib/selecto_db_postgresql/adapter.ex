@@ -2739,6 +2739,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       :lateral_join,
       :prefix,
       :stream,
+      :stream_batches,
       :function_verification,
       :schema_introspection,
       :materialized_view_refresh,
@@ -2985,7 +2986,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
           rows =
             connection
             |> Postgrex.stream(query, params, max_rows: Keyword.get(opts, :max_rows, 500))
-            |> Stream.flat_map(fn result -> Enum.map(result.rows, &{&1, result.columns}) end)
+            |> Stream.flat_map(&cursor_items(&1.rows, &1.columns, stream_batches?(opts)))
             |> checked_cursor_stream(guard, prior)
 
           {:ok, rows}
@@ -5115,6 +5116,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     stream_timeout = Keyword.get(opts, :stream_timeout, 30_000)
     receive_timeout = Keyword.get(opts, :receive_timeout, 60_000)
     queue_timeout = Keyword.get(opts, :queue_timeout, 100)
+    batches? = stream_batches?(opts)
 
     producer =
       Keyword.get(opts, :stream_producer, fn send_chunk ->
@@ -5140,8 +5142,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
         receive do
           {^ref, {:chunk, rows, columns}} ->
-            stream_rows = Enum.map(rows, &{&1, columns || []})
-            {stream_rows, %{state | awaiting_ack?: true}}
+            {cursor_items(rows, columns || [], batches?), %{state | awaiting_ack?: true}}
 
           {^ref, {:done, {:error, :selecto_read_complete}}} ->
             {:halt, state}
@@ -5182,6 +5183,15 @@ defmodule SelectoDBPostgreSQL.Adapter do
       end
     )
   end
+
+  # The elements of one portal fetch: each row as `{row, columns}`, or, for
+  # Selecto.stream_batches/2 (`supports?(:stream_batches)`), the fetch as one
+  # `{rows, columns}` batch; an empty fetch is no batch.
+  defp cursor_items(rows, columns, false), do: Enum.map(rows, &{&1, columns})
+  defp cursor_items([], _columns, true), do: []
+  defp cursor_items(rows, columns, true), do: [{rows, columns}]
+
+  defp stream_batches?(opts), do: Keyword.get(opts, :selecto_stream_batches) == true
 
   defp run_stream_producer(parent, ref, producer) do
     parent_monitor_ref = Process.monitor(parent)
