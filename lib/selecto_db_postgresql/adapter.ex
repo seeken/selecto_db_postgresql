@@ -247,6 +247,14 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def type_family(type), do: type |> normalize_type() |> Selecto.TypeFamily.of()
 
   @impl true
+  def normalize_execution_result(%{rows: rows, columns: columns, num_rows: num_rows} = result)
+      when not is_struct(result) and map_size(result) == 3 and is_list(rows) and
+             is_list(columns) and is_integer(num_rows) and num_rows >= 0 do
+    if all_binaries?(columns),
+      do: {:ok, result},
+      else: {:ok, %{rows: rows, columns: normalize_columns(columns), num_rows: num_rows}}
+  end
+
   def normalize_execution_result(result), do: {:ok, normalize_result(result)}
 
   @impl true
@@ -475,23 +483,42 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp raw_context_options(opts) do
-    if Keyword.has_key?(opts, :prefix) do
-      Selecto.Tenant.Prefix.error(
-        :unsupported_feature,
-        "raw adapter SQL cannot apply a tenant prefix"
-      )
-    else
-      context_options(opts)
+    case scan_context_opts(opts, nil, false) do
+      :prefix ->
+        Selecto.Tenant.Prefix.error(
+          :unsupported_feature,
+          "raw adapter SQL cannot apply a tenant prefix"
+        )
+
+      {nil, false} ->
+        {:ok, opts}
+
+      {true, false} ->
+        {:ok, opts}
+
+      {true, true} ->
+        {:ok, Keyword.delete(opts, :db_context)}
+
+      _other ->
+        Selecto.DBContext.prepare(%{adapter: __MODULE__}, opts)
     end
   end
 
-  defp context_options(opts) do
-    if opts[:selecto_db_context] do
-      {:ok, Keyword.delete(opts, :db_context)}
-    else
-      Selecto.DBContext.prepare(%{adapter: __MODULE__}, opts)
-    end
+  defp scan_context_opts([], has_selecto?, has_db?), do: {has_selecto?, has_db?}
+  defp scan_context_opts([{:prefix, _} | _], _, _), do: :prefix
+
+  defp scan_context_opts([{:selecto_db_context, value} | rest], nil, has_db?) do
+    if value,
+      do: scan_context_opts(rest, true, has_db?),
+      else: scan_context_opts(rest, false, true)
   end
+
+  defp scan_context_opts([{:db_context, value} | rest], has_selecto?, _has_db?)
+       when not is_nil(value),
+       do: scan_context_opts(rest, has_selecto?, true)
+
+  defp scan_context_opts([_ | rest], has_selecto?, has_db?),
+    do: scan_context_opts(rest, has_selecto?, has_db?)
 
   # what a read is, from what Selecto's executor said about its compile.
   #
@@ -671,27 +698,122 @@ defmodule SelectoDBPostgreSQL.Adapter do
           opts
       end
 
+    server_deadline? = server_deadline?(opts)
+    checkout_opts = client_cut(opts, server_deadline?)
+
+    fast_generated? =
+      not server_deadline? and
+        Keyword.get(opts, :selecto_read_kind, :generated) == :generated and
+        is_nil(Keyword.get(opts, :selecto_db_context)) and
+        Keyword.get(opts, :selecto_explain) in [nil, ""]
+
     DBConnection.run(
       connection,
       fn checked_out ->
-        in_transaction? = DBConnection.status(checked_out) != :idle
-
-        run_guarded_read(
-          &query_postgrex(checked_out, &1, &2, opts),
-          &guard_statement(checked_out, &1, &2),
-          in_transaction?,
-          query,
-          params,
-          connection_plan(read_plan(opts), checked_out)
-        )
+        if fast_generated? do
+          run_fast_generated_read(checked_out, query, params, opts)
+        else
+          run_checkout_guarded_read(checked_out, query, params, opts)
+        end
       end,
-      client_cut(opts)
+      checkout_opts
     )
   rescue
     exception -> {:error, safe_exception(exception)}
   catch
     :exit, reason -> {:error, {:connection_exit, reason}}
   end
+
+  defp run_fast_generated_read(checked_out, query, params, opts) do
+    case fast_idle_utf8_state(checked_out) do
+      :ok ->
+        statement = normalize_query(query)
+        read_result(run_postgrex_statement(checked_out, statement, params, opts))
+
+      {:error, _} = error ->
+        error
+
+      :fallback ->
+        run_checkout_guarded_read(checked_out, query, params, opts)
+    end
+  end
+
+  defp run_checkout_guarded_read(checked_out, query, params, opts) do
+    in_transaction? = DBConnection.status(checked_out) != :idle
+
+    run_guarded_read(
+      &query_postgrex(checked_out, &1, &2, opts),
+      &guard_statement(checked_out, &1, &2),
+      in_transaction?,
+      query,
+      params,
+      connection_plan(read_plan(opts), checked_out)
+    )
+  end
+
+  # Reads Postgrex's status and ParameterStatus directly from the caller-owned
+  # DBConnection.Holder ETS table during checkout, avoiding two extra
+  # DBConnection.Holder.handle/4 dispatches on the idle generated read hot path.
+  # Falls back to DBConnection.status/1 + Postgrex.parameters/1 on any mismatch.
+  defp fast_idle_utf8_state(%DBConnection{
+         pool_ref: {:pool_ref, _pool, _ref, _deadline, holder, lock}
+       }) do
+    case :ets.lookup(holder, :conn) do
+      [
+        {:conn, _conn, Postgrex.Protocol,
+         %Postgrex.Protocol{postgres: :idle, parameters: params_ref}, ^lock, _connected_at,
+         _deadline, :ok}
+      ]
+      when is_reference(params_ref) ->
+        case Postgrex.Parameters.fetch(params_ref) do
+          {:ok, %{"client_encoding" => encoding} = pg_params} when is_binary(encoding) ->
+            case pg_params do
+              %{"TimeZone" => tz} when is_binary(tz) ->
+                Selecto.ReadClock.record_session_timezone(tz)
+
+              _ ->
+                :ok
+            end
+
+            local_utf8(encoding)
+
+          _other ->
+            :fallback
+        end
+
+      _other ->
+        :fallback
+    end
+  rescue
+    ArgumentError -> :fallback
+  end
+
+  defp fast_idle_utf8_state(_checked_out), do: :fallback
+
+  defp fast_postgrex_parameters(
+         %DBConnection{pool_ref: {:pool_ref, _pool, _ref, _deadline, holder, lock}} = connection,
+         opts
+       ) do
+    case :ets.lookup(holder, :conn) do
+      [
+        {:conn, _conn, Postgrex.Protocol, %Postgrex.Protocol{parameters: params_ref}, ^lock,
+         _connected_at, _deadline, :ok}
+      ]
+      when is_reference(params_ref) ->
+        case Postgrex.Parameters.fetch(params_ref) do
+          {:ok, pg_params} -> pg_params
+          :error -> Postgrex.parameters(connection, Keyword.take(opts, [:timeout, :deadline]))
+        end
+
+      _other ->
+        Postgrex.parameters(connection, Keyword.take(opts, [:timeout, :deadline]))
+    end
+  rescue
+    ArgumentError -> Postgrex.parameters(connection, Keyword.take(opts, [:timeout, :deadline]))
+  end
+
+  defp fast_postgrex_parameters(connection, opts),
+    do: Postgrex.parameters(connection, Keyword.take(opts, [:timeout, :deadline]))
 
   # The checkout's own limit comes after the server's, so a read that times out
   # ends by statement_timeout, on a connection that stays; only a server that
@@ -702,25 +824,33 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # A read with no server deadline (server_deadline?/1) has only this limit,
   # so it gets no grace: the driver ends it, and the connection with it.
   # Selecto's own checkout limit (driver_limit/2) already has its grace.
-  defp client_cut(opts) do
+  defp client_cut(opts), do: client_cut(opts, server_deadline?(opts))
+
+  defp client_cut(opts, server_deadline?) do
     case Keyword.get(opts, :selecto_checkout_timeout) do
       nil ->
-        grace = if server_deadline?(opts), do: @client_grace, else: 0
-
-        opts
-        |> Keyword.take([:timeout, :deadline, :queue_target, :queue_interval])
-        |> Enum.map(fn
-          {key, value} when key in [:timeout, :deadline] and is_integer(value) ->
-            {key, value + grace}
-
-          other ->
-            other
-        end)
+        grace = if server_deadline?, do: @client_grace, else: 0
+        extract_checkout_opts(opts, grace, [])
 
       timeout ->
         opts |> Keyword.take([:queue_target, :queue_interval]) |> Keyword.put(:timeout, timeout)
     end
   end
+
+  defp extract_checkout_opts([], _grace, acc), do: :lists.reverse(acc)
+
+  defp extract_checkout_opts([{key, value} | rest], grace, acc)
+       when key in [:timeout, :deadline] and is_integer(value) do
+    extract_checkout_opts(rest, grace, [{key, value + grace} | acc])
+  end
+
+  defp extract_checkout_opts([{key, _} = pair | rest], grace, acc)
+       when key in [:timeout, :deadline, :queue_target, :queue_interval] do
+    extract_checkout_opts(rest, grace, [pair | acc])
+  end
+
+  defp extract_checkout_opts([_ | rest], grace, acc),
+    do: extract_checkout_opts(rest, grace, acc)
 
   # A read with no zone set runs under Selecto's budget alone: in the
   # transaction of its clock, whose checkout carries it, or without one, with
@@ -2443,11 +2573,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # rollback and reconnect. Read it on the actual checked-out connection,
   # after BEGIN/savepoint has assigned a backend even behind a pooler.
   defp write_options(%DBConnection{} = connection, _command, opts) do
-    case Postgrex.parameters(connection, Keyword.take(opts, [:timeout, :deadline])) do
+    case fast_postgrex_parameters(connection, opts) do
       %{"client_encoding" => encoding} when is_binary(encoding) ->
         # ParameterStatus can preserve an accepted alias such as UNICODE,
         # whereas pg_client_encoding() always returns its canonical name.
-        if utf8_name?(encoding),
+        if local_utf8(encoding) == :ok,
           do: {:ok, Keyword.put(opts, :describe_write_parameters, true)},
           else: invalid_write_encoding()
 
@@ -3679,16 +3809,37 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp query_postgrex(connection, query, params, opts) do
     statement = query |> normalize_query()
-    run_postgrex(connection, statement, params, statement_cache_opts(statement, params, opts))
+    run_postgrex_statement(connection, statement, params, opts)
+  end
+
+  defp run_postgrex_statement(connection, statement, params, opts) do
+    if WriteParameter.marked?(params) do
+      run_postgrex_marked(connection, statement, params, unnamed(opts))
+    else
+      cache_opts = statement_cache_opts_unmarked(statement, opts)
+      run_postgrex_unmarked(connection, statement, params, cache_opts)
+    end
   end
 
   defp run_postgrex(connection, statement, params, opts) do
-    result =
-      if WriteParameter.marked?(params),
-        do: WriteParameter.query(connection, statement, params, opts),
-        else: cached_query(connection, statement, params, opts)
+    if WriteParameter.marked?(params),
+      do: run_postgrex_marked(connection, statement, params, opts),
+      else: run_postgrex_unmarked(connection, statement, params, opts)
+  end
 
-    case result do
+  defp run_postgrex_marked(connection, statement, params, opts) do
+    case WriteParameter.query(connection, statement, params, opts) do
+      {:ok, result} -> {:ok, normalize_result(result)}
+      {:error, reason} -> {:error, reason}
+    end
+  rescue
+    exception -> {:error, {:query_exception, exception.__struct__, Exception.message(exception)}}
+  catch
+    :exit, reason -> {:error, {:connection_exit, reason}}
+  end
+
+  defp run_postgrex_unmarked(connection, statement, params, opts) do
+    case cached_query(connection, statement, params, opts) do
       {:ok, result} -> {:ok, normalize_result(result)}
       {:error, reason} -> {:error, reason}
     end
@@ -3735,6 +3886,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp retryable?(_pool), do: true
 
   @default_statement_cache_slots 256
+  @default_slot_names List.to_tuple(
+                        for i <- 0..(@default_statement_cache_slots - 1), do: "selecto_#{i}"
+                      )
 
   @doc false
   # Postgrex options for one statement under the `:statement_cache` setting.
@@ -3757,13 +3911,25 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # Server code swapping a named statement is outside the host/database-owner
   # threat model.
   def statement_cache_opts(statement, params, opts) do
-    slots = statement_cache_slots()
-
-    if slots == 0 or Keyword.has_key?(opts, :comment) or Keyword.get(opts, :prepared) == false or
-         WriteParameter.marked?(params) do
+    if WriteParameter.marked?(params) do
       unnamed(opts)
     else
-      name = "selecto_" <> Integer.to_string(:erlang.phash2(statement, slots))
+      statement_cache_opts_unmarked(statement, opts)
+    end
+  end
+
+  defp statement_cache_opts_unmarked(statement, opts) do
+    slots = statement_cache_slots()
+
+    if slots == 0 or Keyword.has_key?(opts, :comment) or Keyword.get(opts, :prepared) == false do
+      unnamed(opts)
+    else
+      name =
+        if slots == @default_statement_cache_slots,
+          do:
+            elem(@default_slot_names, :erlang.phash2(statement, @default_statement_cache_slots)),
+          else: "selecto_" <> Integer.to_string(:erlang.phash2(statement, slots))
+
       Keyword.put(opts, :cache_statement, name)
     end
   end
@@ -4402,7 +4568,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @spec normalize_columns(list() | nil | false) :: [String.t()]
-  defp normalize_columns(columns), do: Enum.map(columns || [], &to_string/1)
+  defp normalize_columns(nil), do: []
+  defp normalize_columns(false), do: []
+
+  defp normalize_columns(columns) when is_list(columns) do
+    if all_binaries?(columns), do: columns, else: Enum.map(columns, &to_string/1)
+  end
+
+  defp all_binaries?([]), do: true
+  defp all_binaries?([col | rest]) when is_binary(col), do: all_binaries?(rest)
+  defp all_binaries?(_), do: false
 
   defp normalize_row_count(count) when is_integer(count) and count >= 0, do: count
 
@@ -4447,6 +4622,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
     do: count >= minimum and count <= maximum
 
   defp cardinality_matches?(_count, :many), do: true
+
+  defp result_rows(%{rows: []}), do: []
 
   defp result_rows(%{rows: rows, columns: columns}) do
     Enum.map(rows, fn row -> Enum.zip(columns, row) |> Map.new() end)

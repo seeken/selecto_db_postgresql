@@ -10,6 +10,9 @@ defmodule SelectoDBPostgreSQL.WriteParameter do
 
   @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
 
+  def marked?([]), do: false
+  def marked?([%__MODULE__{} | _rest]), do: true
+  def marked?([_ | rest]), do: marked?(rest)
   def marked?(params), do: Enum.any?(params, &is_struct(&1, __MODULE__))
 
   def query(connection, statement, params, opts) do
