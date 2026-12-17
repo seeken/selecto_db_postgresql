@@ -20,16 +20,13 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   @spec compile(Command.t(), keyword()) ::
           {:ok, %{text: String.t(), params: [term()]}} | {:error, Error.t()}
   def compile(%Command{} = command, opts) do
+    field_types = normalize_field_types(Map.get(command.metadata, :field_types, %{}))
+
     opts =
       opts
-      |> Keyword.put(:write_field_types, Map.get(command.metadata, :field_types, %{}))
+      |> Keyword.put(:write_field_types, field_types)
       |> Keyword.put(:tenant_fields, tenant_fields(command.metadata))
-      |> Keyword.put(
-        :mutation_field_types,
-        Map.new(Map.get(command.metadata, :field_types, %{}), fn {field, type} ->
-          {to_string(field), type}
-        end)
-      )
+      |> Keyword.put(:mutation_field_types, field_types)
 
     case command.operation do
       :insert ->
@@ -54,8 +51,18 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
+  defp normalize_field_types(field_types) when map_size(field_types) == 0, do: %{}
+
+  defp normalize_field_types(field_types) do
+    Map.new(field_types, fn {field, type} -> {to_string(field), type} end)
+  end
+
   defp tenant_fields(metadata) do
-    metadata |> Map.get(:tenant_fields, []) |> List.wrap() |> Enum.map(&to_string/1)
+    case Map.get(metadata, :tenant_fields) do
+      nil -> []
+      [] -> []
+      fields -> fields |> List.wrap() |> Enum.map(&to_string/1)
+    end
   end
 
   defp compile_insert(%Command{} = command, opts) do
@@ -125,17 +132,16 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
          true <-
            assignments != [] or
              {:error, Error.new(:invalid_command, "update requires at least one assignment")},
-         {:ok, predicate} <-
-           compile_predicate(command.predicate, opts, assignment_parameter_count(assignments)),
+         {columns, values, assignment_params} = assignment_parts(assignments),
+         assignment_count = length(assignment_params),
+         {:ok, predicate} <- compile_predicate(command.predicate, opts, assignment_count),
          {:ok, guards} <-
            compile_foreign_key_guards(
              command.metadata,
              assignments,
-             assignment_parameter_count(assignments) + length(predicate.params)
+             assignment_count + length(predicate.params)
            ),
          {:ok, returning} <- compile_returning(command.returning) do
-      {columns, values, assignment_params} = assignment_parts(assignments)
-
       set = Enum.zip_with(columns, values, &"#{&1} = #{&2}") |> Enum.join(", ")
 
       {:ok,
@@ -184,13 +190,20 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
-  defp assignment_parts(assignments) do
-    {Enum.map(assignments, & &1.column), Enum.map(assignments, & &1.text),
-     Enum.flat_map(assignments, & &1.params)}
+  defp assignment_parts(assignments), do: assignment_parts(assignments, [], [], [])
+
+  defp assignment_parts([], columns, values, params) do
+    {:lists.reverse(columns), :lists.reverse(values), :lists.reverse(params)}
   end
 
-  defp assignment_parameter_count(assignments),
-    do: assignments |> Enum.flat_map(& &1.params) |> length()
+  defp assignment_parts([assignment | rest], columns, values, params) do
+    assignment_parts(
+      rest,
+      [assignment.column | columns],
+      [assignment.text | values],
+      :lists.reverse(assignment.params, params)
+    )
+  end
 
   # A guard proves the referenced row exists. A guard that names
   # `tenant_field` must also carry `tenant_value`; the referenced row must then
@@ -298,7 +311,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       case compile_identity_value(field, value, opts, next_offset) do
         {:ok, compiled} ->
           {:cont,
-           {:ok, [compiled.text | texts], params ++ compiled.params,
+           {:ok, [compiled.text | texts], :lists.reverse(compiled.params, params),
             next_offset + length(compiled.params)}}
 
         {:error, _} = error ->
@@ -307,11 +320,11 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end)
     |> case do
       {:ok, texts, params, _next_offset} ->
-        texts = Enum.reverse(texts)
+        texts = :lists.reverse(texts)
 
         text = "#{quote_field(field, opts)} IN (#{Enum.join(texts, ", ")})"
 
-        {:ok, %{text: text, params: params}}
+        {:ok, %{text: text, params: :lists.reverse(params)}}
 
       error ->
         error
@@ -352,7 +365,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       case compile_predicate(predicate, opts, next_offset) do
         {:ok, %{text: text, params: predicate_params}} ->
           {:cont,
-           {:ok, [text | texts], params ++ predicate_params,
+           {:ok, [text | texts], :lists.reverse(predicate_params, params),
             next_offset + length(predicate_params)}}
 
         {:error, _} = error ->
@@ -362,7 +375,10 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     |> case do
       {:ok, texts, params, _offset} ->
         {:ok,
-         %{text: "(" <> (texts |> Enum.reverse() |> Enum.join(separator)) <> ")", params: params}}
+         %{
+           text: "(" <> (texts |> :lists.reverse() |> Enum.join(separator)) <> ")",
+           params: :lists.reverse(params)
+         }}
 
       error ->
         error
@@ -419,7 +435,12 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     cond do
       Keyword.get(opts, :describe_write_parameters, false) ->
         with {:ok, compiled} <- compile_text_value(field, value, opts, offset) do
-          params = Enum.map(compiled.params, &mark_write_parameter(field, &1, opts))
+          params =
+            case compiled.params do
+              [single] -> [mark_write_parameter(field, single, opts)]
+              list -> Enum.map(list, &mark_write_parameter(field, &1, opts))
+            end
+
           {:ok, %{compiled | params: params}}
         end
 
@@ -478,20 +499,32 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   defp compile_text_value(field, value, opts, offset) do
     types = Keyword.get(opts, :write_field_types, %{})
 
-    type =
-      Enum.find_value(types, fn {key, type} ->
-        if to_string(key) == to_string(field), do: to_string(type)
-      end)
+    if map_size(types) == 0 do
+      compile_value({:literal, value}, opts, offset)
+    else
+      field_name = to_string(field)
 
-    case temporal_value(type, value) do
-      {:ok, normalized} ->
-        compile_value({:literal, normalized}, opts, offset)
+      type =
+        case Map.fetch(types, field_name) do
+          {:ok, type} ->
+            to_string(type)
 
-      {:error, _} ->
-        {:error,
-         Error.new(:invalid_value, "invalid ISO temporal write value",
-           details: %{field: to_string(field), type: type}
-         )}
+          :error ->
+            Enum.find_value(types, fn {key, type} ->
+              if to_string(key) == field_name, do: to_string(type)
+            end)
+        end
+
+      case temporal_value(type, value) do
+        {:ok, normalized} ->
+          compile_value({:literal, normalized}, opts, offset)
+
+        {:error, _} ->
+          {:error,
+           Error.new(:invalid_value, "invalid ISO temporal write value",
+             details: %{field: field_name, type: type}
+           )}
+      end
     end
   end
 

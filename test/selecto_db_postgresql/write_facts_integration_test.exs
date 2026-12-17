@@ -62,7 +62,15 @@ defmodule SelectoDBPostgreSQL.WriteFactsIntegrationTest do
     Postgrex.query!(c, "DISCARD ALL", [])
     Postgrex.query!(c, "CREATE TEMP TABLE selecto_write_facts (org text)", [])
     assert {:ok, _} = insert(c, "selecto_write_facts", "bad")
-    assert %{rows: [[0]]} = Postgrex.query!(c, "SELECT count(*) FROM pg_prepared_statements", [])
+
+    assert %{rows: [[name, "{text}"]]} =
+             Postgrex.query!(
+               c,
+               "SELECT name, parameter_types::text FROM pg_prepared_statements",
+               []
+             )
+
+    assert name =~ ~r/\Aselecto_\d+\z/
 
     opts =
       ConnectionOptions.options()

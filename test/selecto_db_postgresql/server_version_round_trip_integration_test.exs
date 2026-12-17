@@ -114,9 +114,8 @@ defmodule SelectoDBPostgreSQL.ServerVersionRoundTripIntegrationTest do
 
       assert {:ok, %Selecto.Write.Result{affected_rows: 1}} = result
       refute Enum.any?(frames, &version_query?/1)
-      # One prepare-only description, then Postgrex.query/4's fresh unnamed
-      # Parse/Bind/Execute. Only the latter executes the INSERT.
-      assert Enum.count(frames, &String.contains?(&1, "INSERT INTO")) == 2
+      # Cold write: one named Parse/Describe, then Bind/Execute on that name.
+      assert Enum.count(frames, &String.contains?(&1, "INSERT INTO")) == 1
       assert %{rows: [[1]]} = Postgrex.query!(conn, "SELECT count(*) FROM #{table}", [])
     end
 

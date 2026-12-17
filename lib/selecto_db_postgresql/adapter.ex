@@ -1841,7 +1841,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp raw_execute_write_unsafe(connection, %Command{} = command, opts) do
     with :ok <- validate_write_command(command) do
-      with_write_transaction(connection, opts, fn transactional_connection, opts ->
+      retry_opts = Keyword.put(opts, :selecto_retry_stale_write, true)
+
+      with_write_transaction(connection, retry_opts, fn transactional_connection, opts ->
         execute_command_with_effects(transactional_connection, command, opts)
       end)
     end
@@ -1849,7 +1851,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp raw_execute_write_unsafe(connection, %Batch{} = batch, opts) do
     with :ok <- validate_write_batch(batch) do
-      with_write_transaction(connection, opts, fn transactional_connection, opts ->
+      retry_opts = Keyword.put(opts, :selecto_retry_stale_write, true)
+
+      with_write_transaction(connection, retry_opts, fn transactional_connection, opts ->
         execute_batch_with_effects(transactional_connection, batch, opts)
       end)
     end
@@ -1858,8 +1862,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp raw_execute_write_unsafe(connection, %Graph{} = graph, opts) do
     with :ok <- validate_write_graph(graph) do
       server_major = graph_server_major(connection, opts)
+      retry_opts = Keyword.put(opts, :selecto_retry_stale_write, true)
 
-      with_write_transaction(connection, opts, fn transactional_connection, opts ->
+      with_write_transaction(connection, retry_opts, fn transactional_connection, opts ->
         execute_graph_with_effects(transactional_connection, graph, server_major, opts)
       end)
     end
@@ -1879,7 +1884,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     |> Enum.reduce_while({:ok, []}, fn command, {:ok, results} ->
       case execute_write_command(transactional_connection, command, opts) do
         {:ok, result} -> {:cont, {:ok, [result | results]}}
-        {:error, %Error{} = error} -> {:halt, {:error, error}}
+        {:error, _} = error -> {:halt, error}
       end
     end)
     |> case do
@@ -2458,8 +2463,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
              {:ok, {results, affected_rows}} <- GraphCompiler.merge_results(node, query_result) do
           {:ok, results, affected_rows, :merge}
         else
-          {:error, %Error{} = error} -> {:error, error}
-          {:error, reason} -> {:error, write_error(:execution_failed, reason)}
+          {:error, %WriteParameter.StaleStatement{} = stale} ->
+            if Keyword.get(opts, :selecto_retry_stale_write, false),
+              do: {:error, stale},
+              else: {:error, write_error(:execution_failed, stale.error)}
+
+          {:error, %Error{} = error} ->
+            {:error, error}
+
+          {:error, reason} ->
+            {:error, write_error(:execution_failed, reason)}
         end
       else
         execute_graph_node_fallback(connection, node, GraphCompiler.fallback_options(node, opts))
@@ -2564,8 +2577,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
          metadata: %{dialect: :postgresql}
        }}
     else
-      {:error, %Error{} = error} -> {:error, error}
-      {:error, reason} -> {:error, write_error(:execution_failed, reason, command)}
+      {:error, %WriteParameter.StaleStatement{} = stale} ->
+        if Keyword.get(opts, :selecto_retry_stale_write, false),
+          do: {:error, stale},
+          else: {:error, write_error(:execution_failed, stale.error, command)}
+
+      {:error, %Error{} = error} ->
+        {:error, error}
+
+      {:error, reason} ->
+        {:error, write_error(:execution_failed, reason, command)}
     end
   end
 
@@ -2706,7 +2727,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp with_write_transaction(connection, opts, fun),
-    do: with_postgres_transaction(connection, opts, &fun.(&1, opts))
+    do: with_postgres_transaction(connection, opts, fun)
 
   defp verify_native_constraints(_connection, %Command{native_constraints: []}, _declared, _opts),
     do: :ok
@@ -3813,10 +3834,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp run_postgrex_statement(connection, statement, params, opts) do
+    cache_opts = statement_cache_opts_for_statement(statement, opts)
+
     if WriteParameter.marked?(params) do
-      run_postgrex_marked(connection, statement, params, unnamed(opts))
+      run_postgrex_marked(connection, statement, params, cache_opts)
     else
-      cache_opts = statement_cache_opts_unmarked(statement, opts)
       run_postgrex_unmarked(connection, statement, params, cache_opts)
     end
   end
@@ -3857,21 +3879,50 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # prepared at all: that statement runs unnamed. Inside a transaction the
   # error has aborted it and stands.
   defp cached_query(connection, statement, params, opts) do
-    case Postgrex.query(connection, statement, params, opts) do
-      {:error, %Postgrex.Error{postgres: %{pg_code: code} = postgres}} = error ->
-        retry_invalidated_query(connection, statement, params, opts, {code, postgres}, error)
+    postgrex_opts =
+      opts
+      |> Keyword.delete(:selecto_retry_stale_write)
+      |> Keyword.delete(:selecto_force_prepare_write)
+
+    case Postgrex.query(connection, statement, params, postgrex_opts) do
+      {:error, %Postgrex.Error{postgres: %{pg_code: code} = postgres} = pg_error} = error ->
+        retry_invalidated_query(
+          connection,
+          statement,
+          params,
+          opts,
+          postgrex_opts,
+          {code, postgres, pg_error},
+          error
+        )
 
       result ->
         result
     end
   end
 
-  defp retry_invalidated_query(connection, statement, params, opts, {code, postgres}, error) do
-    with true <- Keyword.has_key?(opts, :cache_statement),
-         retry when retry != :stands <- invalidated(code, postgres),
-         true <- retryable?(connection) do
-      retry_opts = if retry == :unnamed, do: unnamed(opts), else: opts
-      Postgrex.query(connection, statement, params, retry_opts)
+  defp retry_invalidated_query(
+         connection,
+         statement,
+         params,
+         opts,
+         postgrex_opts,
+         {code, postgres, pg_error},
+         error
+       ) do
+    with true <- Keyword.has_key?(postgrex_opts, :cache_statement),
+         retry when retry != :stands <- invalidated(code, postgres) do
+      cond do
+        retryable?(connection) ->
+          retry_opts = if retry == :unnamed, do: unnamed(postgrex_opts), else: postgrex_opts
+          Postgrex.query(connection, statement, params, retry_opts)
+
+        Keyword.get(opts, :selecto_retry_stale_write, false) ->
+          {:error, %WriteParameter.StaleStatement{error: pg_error, mode: retry}}
+
+        true ->
+          error
+      end
     else
       _stands -> error
     end
@@ -3901,8 +3952,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # `slots` prepared statements however many query shapes the application
   # builds; two shapes sharing a slot replace each other (Postgrex compares the
   # statement text). A statement with a `:comment` or `prepared: false`
-  # (introspection), and one whose parameters are described per call
-  # (WriteParameter), stays unnamed.
+  # (introspection) stays unnamed. Write statements with `WriteParameter` use
+  # the same bounded hash slots and evict/re-describe on DDL or invalidation.
   #
   # Named statements need a session per connection: a transaction-mode
   # connection pooler (PgBouncer before 1.21, or without
@@ -3910,15 +3961,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
   #
   # Server code swapping a named statement is outside the host/database-owner
   # threat model.
-  def statement_cache_opts(statement, params, opts) do
-    if WriteParameter.marked?(params) do
-      unnamed(opts)
-    else
-      statement_cache_opts_unmarked(statement, opts)
-    end
+  def statement_cache_opts(statement, _params, opts) do
+    statement_cache_opts_for_statement(statement, opts)
   end
 
-  defp statement_cache_opts_unmarked(statement, opts) do
+  defp statement_cache_opts_for_statement(statement, opts) do
     slots = statement_cache_slots()
 
     if slots == 0 or Keyword.has_key?(opts, :comment) or Keyword.get(opts, :prepared) == false do
@@ -4639,7 +4686,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp with_postgres_transaction(connection, opts, fun)
        when is_atom(connection) and not is_nil(connection) do
     if ecto_repo?(connection) do
-      with_ecto_transaction(connection, opts, fun)
+      with_ecto_transaction(connection, opts, &fun.(&1, opts))
     else
       with_native_postgres_transaction(connection, opts, fun)
     end
@@ -4664,7 +4711,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
                false,
                connection
              ) do
-        with_savepoint(&Postgrex.query(connection, &1, []), fn -> fun.(connection) end)
+        run_savepoint_write(connection, opts, fun)
       end
     else
       with_native_postgres_transaction(connection, opts, fun)
@@ -4673,6 +4720,24 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp with_postgres_transaction(connection, _opts, _fun) do
     {:error, write_error(:transaction_failed, {:invalid_connection, connection})}
+  end
+
+  defp run_savepoint_write(connection, opts, fun) do
+    case with_savepoint(&Postgrex.query(connection, &1, []), fn -> fun.(connection, opts) end) do
+      {:error, %WriteParameter.StaleStatement{mode: mode, error: pg_error}} ->
+        if Keyword.get(opts, :selecto_retry_stale_write, false) do
+          retry_opts = retry_stale_opts(opts, mode)
+
+          with_savepoint(&Postgrex.query(connection, &1, []), fn ->
+            fun.(connection, retry_opts)
+          end)
+        else
+          {:error, write_error(:execution_failed, pg_error)}
+        end
+
+      result ->
+        result
+    end
   end
 
   # a refused statement that cannot be rolled back. PostgreSQL has
@@ -4770,10 +4835,20 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp with_native_postgres_transaction(%DBConnection{} = connection, opts, fun) do
     case postgres_transaction(connection, opts, fun) do
-      {:ok, results} -> {:ok, results}
-      {:error, %Error{} = error} -> {:error, error}
-      {:error, %Selecto.Error{} = error} -> {:error, error}
-      {:error, reason} -> {:error, write_error(:transaction_failed, reason)}
+      {:ok, results} ->
+        {:ok, results}
+
+      {:error, %Error{} = error} ->
+        {:error, error}
+
+      {:error, %Selecto.Error{} = error} ->
+        {:error, error}
+
+      {:error, %WriteParameter.StaleStatement{error: pg_error}} ->
+        {:error, write_error(:execution_failed, pg_error)}
+
+      {:error, reason} ->
+        {:error, write_error(:transaction_failed, reason)}
     end
   end
 
@@ -5047,11 +5122,46 @@ defmodule SelectoDBPostgreSQL.Adapter do
       [:selecto_db_postgresql, :telemetry, :transaction],
       %{adapter: :postgresql},
       fn ->
-        if is_nil(Keyword.get(opts, :committed_effect_sink)),
-          do: do_postgres_transaction(connection, opts, fun),
-          else: driver_postgres_transaction(connection, opts, fun)
+        run_postgres_transaction_attempt(connection, opts, fun)
       end
     )
+  end
+
+  defp run_postgres_transaction_attempt(connection, opts, fun) do
+    tx_opts =
+      opts
+      |> Keyword.delete(:selecto_retry_stale_write)
+      |> Keyword.delete(:selecto_force_prepare_write)
+
+    result =
+      if is_nil(Keyword.get(opts, :committed_effect_sink)),
+        do: do_postgres_transaction(connection, tx_opts, &fun.(&1, opts)),
+        else: driver_postgres_transaction(connection, tx_opts, &fun.(&1, opts))
+
+    case result do
+      {:error, %WriteParameter.StaleStatement{mode: mode}} ->
+        if Keyword.get(opts, :selecto_retry_stale_write, false) do
+          retry_opts = retry_stale_opts(opts, mode)
+          run_postgres_transaction_attempt(connection, retry_opts, fun)
+        else
+          result
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp retry_stale_opts(opts, :unnamed) do
+    opts
+    |> Keyword.put(:selecto_retry_stale_write, false)
+    |> Keyword.put(:prepared, false)
+  end
+
+  defp retry_stale_opts(opts, _prepare) do
+    opts
+    |> Keyword.put(:selecto_retry_stale_write, false)
+    |> Keyword.put(:selecto_force_prepare_write, true)
   end
 
   # A sink receives a public transaction handle and can nest the driver's
