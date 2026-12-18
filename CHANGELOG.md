@@ -1,5 +1,12 @@
 # CHANGES
 
+Unreleased
+----------
+
+- `introspect_table/3` also returns `primary_key_constraint`, `unique_constraints`, `check_constraints`, `foreign_keys` (one entry per column, with `constraint_name`, `on_delete` and `on_update`) and `indexes`. Each column gains `physical_type`, `identity`, `generated` and `generated_expression`. The earlier members are unchanged.
+
+- The primary key of a table or schema whose name needs quoting is now found.
+
 V 0.6.0 - 2026-12-14
 ----------
 

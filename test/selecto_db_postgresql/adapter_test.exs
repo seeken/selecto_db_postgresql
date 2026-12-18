@@ -281,6 +281,67 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
            }
   end
 
+  test "postgres adapter introspects indexes, constraints and column facts" do
+    connection = %{query_fun: &introspection_query_stub/3}
+
+    assert {:ok, metadata} =
+             SelectoDBPostgreSQL.Adapter.introspect_table(connection, "products",
+               schema: "public",
+               include_associations: false
+             )
+
+    assert metadata.columns[:id].identity == :by_default
+    assert metadata.columns[:id].physical_type == :integer
+    assert metadata.columns[:name].identity == nil
+    assert metadata.columns[:name].generated == false
+    assert metadata.columns[:price].generated == true
+    assert metadata.columns[:price].generated_expression == "(1 + 1)"
+
+    assert metadata.primary_key_constraint == %{name: "products_pkey", columns: [:id]}
+
+    assert metadata.unique_constraints == [
+             %{name: "products_name_key", columns: [:category_id, :name]}
+           ]
+
+    assert metadata.check_constraints == [
+             %{name: "products_price_check", expression: "(price > 0)"}
+           ]
+
+    assert metadata.foreign_keys == [
+             %{
+               constraint_name: "products_category_id_fkey",
+               column_name: :category_id,
+               foreign_table_schema: "public",
+               foreign_table_name: "categories",
+               foreign_column_name: :id,
+               on_delete: :cascade,
+               on_update: :no_action
+             }
+           ]
+
+    assert [%{name: "products_name_index"} = index, %{name: "products_pkey"} = backing] =
+             metadata.indexes
+
+    assert %{columns: ["name"], unique: false, method: "btree", predicate: "(price > 0)"} = index
+    refute index.constraint
+    assert backing.constraint
+  end
+
+  test "a failed catalog query names the facts it was reading" do
+    connection = %{
+      query_fun: fn query, params, opts ->
+        if query =~ "FROM pg_catalog.pg_index i",
+          do: {:error, :permission_denied},
+          else: introspection_query_stub(query, params, opts)
+      end
+    }
+
+    assert {:error, {:indexes_query_failed, :permission_denied}} =
+             SelectoDBPostgreSQL.Adapter.introspect_table(connection, "products",
+               schema: "public"
+             )
+  end
+
   test "expanded introspection propagates association query failures" do
     query_fun = fn query, _params, _opts ->
       cond do
@@ -534,6 +595,54 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
 
         {:ok,
          %{rows: [["products_category_id_fkey", "category_id", "public", "categories", "id"]]}}
+
+      String.contains?(query, "FROM pg_catalog.pg_attribute a") ->
+        assert params == ["public", "products"]
+
+        {:ok,
+         %{
+           rows: [
+             ["id", "d", "", nil],
+             ["name", "", "", nil],
+             ["price", "", "s", "(1 + 1)"],
+             ["category_id", "", "", nil]
+           ]
+         }}
+
+      String.contains?(query, "FROM pg_catalog.pg_constraint c\n") and
+          String.contains?(query, "c.contype IN ('p', 'u', 'c', 'f')") ->
+        assert params == ["public", "products"]
+
+        {:ok,
+         %{
+           rows: [
+             [
+               "products_category_id_fkey",
+               "f",
+               ["category_id"],
+               "public",
+               "categories",
+               ["id"],
+               "c",
+               "a",
+               nil
+             ],
+             ["products_name_key", "u", ["category_id", "name"], nil, nil, [], " ", " ", nil],
+             ["products_pkey", "p", ["id"], nil, nil, [], " ", " ", nil],
+             ["products_price_check", "c", ["price"], nil, nil, [], " ", " ", "(price > 0)"]
+           ]
+         }}
+
+      String.contains?(query, "FROM pg_catalog.pg_index i") ->
+        assert params == ["public", "products"]
+
+        {:ok,
+         %{
+           rows: [
+             ["products_name_index", ["name"], false, "btree", "(price > 0)", true, false],
+             ["products_pkey", ["id"], true, "btree", nil, true, true]
+           ]
+         }}
 
       true ->
         flunk("unexpected introspection query: #{query} with #{inspect(params)}")

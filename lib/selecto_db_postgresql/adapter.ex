@@ -154,6 +154,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   alias SelectoDBPostgreSQL.HandBuilt
   alias SelectoDBPostgreSQL.Identifier
   alias SelectoDBPostgreSQL.PostImage
+  alias SelectoDBPostgreSQL.TableCatalog
   alias SelectoDBPostgreSQL.WriteCompiler
   alias SelectoDBPostgreSQL.WriteParameter
 
@@ -3013,9 +3014,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
                foreign_keys,
                include_associations,
                expand
-             ) do
-        column_metadata = table_column_metadata(columns, field_types)
-
+             ),
+           {:ok, catalog} <-
+             TableCatalog.read(&introspection_query(connection, &1, &2), table_name, schema) do
         {:ok,
          %{
            table_name: table_name,
@@ -3024,24 +3025,35 @@ defmodule SelectoDBPostgreSQL.Adapter do
            field_types: field_types,
            primary_key: primary_key,
            associations: associations,
-           columns: column_metadata,
-           source: :postgresql
+           columns: table_column_metadata(columns, field_types, catalog.columns),
+           source: :postgresql,
+           primary_key_constraint: catalog.primary_key_constraint,
+           unique_constraints: catalog.unique_constraints,
+           check_constraints: catalog.check_constraints,
+           foreign_keys: catalog.foreign_keys,
+           indexes: catalog.indexes
          }}
       end
     end
   end
 
-  defp table_column_metadata(columns, field_types) do
+  @plain_column %{identity: nil, generated: false, generated_expression: nil}
+
+  defp table_column_metadata(columns, field_types, facts) do
     Map.new(columns, fn column ->
-      {column.column_name,
-       %{
-         type: Map.get(field_types, column.column_name),
-         nullable: column.is_nullable == "YES",
-         default: column.column_default,
-         max_length: column.character_maximum_length,
-         precision: column.numeric_precision,
-         scale: column.numeric_scale
-       }}
+      facts = Map.get(facts, column.column_name, @plain_column)
+
+      metadata = %{
+        type: Map.get(field_types, column.column_name),
+        physical_type: TableCatalog.physical_type(column.data_type, column.udt_name),
+        nullable: column.is_nullable == "YES",
+        default: column.column_default,
+        max_length: column.character_maximum_length,
+        precision: column.numeric_precision,
+        scale: column.numeric_scale
+      }
+
+      {column.column_name, Map.merge(metadata, facts)}
     end)
   end
 
@@ -4140,7 +4152,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     FROM pg_index i
     JOIN pg_attribute a ON a.attrelid = i.indrelid
       AND a.attnum = ANY(i.indkey)
-    WHERE i.indrelid = ($1 || '.' || $2)::regclass
+    WHERE i.indrelid = (quote_ident($1) || '.' || quote_ident($2))::regclass
       AND i.indisprimary
     ORDER BY a.attnum
     """
