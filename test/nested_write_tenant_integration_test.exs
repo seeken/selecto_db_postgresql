@@ -240,12 +240,18 @@ defmodule SelectoDBPostgreSQL.NestedWriteTenantIntegrationTest do
           assert line_ids(db) == [1, 2, 3, 4]
         end
 
-        # Beside a limit on the root's own, which the lines take on theirs.
+        # Beside a limit on the root's own, whose values the lines take on theirs when
+        # the limit on their column is known to permit them.
         settled = limit(limited, limit, {"site_id", "acme"})
-        assert reached(db, settled, "update") == [1]
+        permitted = if match?({:!=, _}, value), do: [], else: [1]
+        assert {limit, value, reached(db, settled, "update")} == {limit, value, permitted}
         unsettled = limit(limited, limit, {"site_id", {:!=, "another"}})
         assert reached(db, unsettled, "update") == []
-        assert {:ok, _result} = limited |> Selecto.with_tenant("acme") |> write([])
+        # A bound tenant is known to be permitted in the same way.
+        reset_lines(db)
+        bound = limited |> Selecto.with_tenant("acme") |> write([])
+        assert {value, match?({:ok, _result}, bound)} == {value, permitted != []}
+        if permitted == [], do: assert(line_ids(db) == [1, 2, 3, 4])
       end
 
       # This one limits each child that has the column.

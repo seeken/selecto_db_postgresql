@@ -357,6 +357,53 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
              )
   end
 
+  test "a query whose connection requires a context guards no write without it", ctx do
+    allowed = [allowed_roles: [@role], allowed_settings: ["app."]]
+
+    engine = fn declared ->
+      runtime = Selecto.DBContext.configure!(Adapter, ctx.pool, declared ++ allowed)
+      Selecto.configure!(domain(), runtime, adapter: Adapter)
+    end
+
+    bound = put_in(domain(), [:source, :tenant_field], :tenant_id)
+    binding = [tenant_binding: %{setting: "app.tenant_id"}]
+    required = engine.(db_context: :required)
+    tied = %{required | runtime: engine.(binding).runtime, domain: bound}
+    guard = &Selecto.filter(&1, {"id", {:in, [1, 3]}})
+
+    # The table's owner, who is not under its policy.
+    for query <- [guard.(required), guard.(tied)],
+        target <- [Selecto.configure!(domain(), ctx.pool, adapter: Adapter), ctx.engine] do
+      write = SelectoUpdato.enforce_query(update(%{target | domain: query.domain}, 3), query)
+
+      assert {:error, %{code: :query_source_mismatch}} =
+               SelectoUpdato.execute(write, %{target | domain: query.domain})
+
+      assert {:error, _error} =
+               SelectoUpdato.run(%SelectoUpdato.Multi{operations: [write: write]}, %{
+                 target
+                 | domain: query.domain
+               })
+    end
+
+    assert %{rows: [["c"]]} =
+             Postgrex.query!(
+               ctx.pool,
+               "SELECT name FROM selecto_test_context_items WHERE id = 3",
+               []
+             )
+
+    write = fn id -> required |> update(id) |> SelectoUpdato.enforce_query(guard.(required)) end
+    target = engine.(db_context: :required)
+
+    assert {:error, %{code: :db_context_required}} = SelectoUpdato.execute(write.(1), target)
+
+    for {id, count} <- [{1, 1}, {3, 0}] do
+      assert {:ok, %{affected_rows: ^count}} =
+               SelectoUpdato.execute(write.(id), target, db_context: @context)
+    end
+  end
+
   test "graph and native action execution propagate context to their shared write boundary",
        ctx do
     d = domain()
