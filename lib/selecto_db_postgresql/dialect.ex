@@ -377,6 +377,9 @@ defmodule SelectoDBPostgreSQL.Dialect do
   end
 
   @impl true
+  def render_datetime_operation(%DateTimeOperation{operation: :truncate} = operation, _selecto),
+    do: {:ok, truncate_sql(operation)}
+
   def render_datetime_operation(%DateTimeOperation{} = operation, _selecto) do
     expression = datetime_expression(operation)
 
@@ -385,10 +388,6 @@ defmodule SelectoDBPostgreSQL.Dialect do
 
   defp datetime_operation(%DateTimeOperation{operation: :current_timestamp}, _expression) do
     {:ok, "NOW()"}
-  end
-
-  defp datetime_operation(%DateTimeOperation{operation: :truncate} = operation, expression) do
-    {:ok, ["DATE_TRUNC('", Atom.to_string(operation.part), "', ", expression, ")"]}
   end
 
   defp datetime_operation(%DateTimeOperation{operation: :age} = operation, expression)
@@ -449,6 +448,28 @@ defmodule SelectoDBPostgreSQL.Dialect do
        operation: unsupported,
        unsupported_feature: :datetime_operation
      })}
+  end
+
+  # DATE_TRUNC keeps its operand's type. A date would go through timestamptz,
+  # so it is read as midnight first; a naive UTC column goes through its instant
+  # and back.
+  defp truncate_sql(%DateTimeOperation{expression: expression, options: options} = operation) do
+    unit = ["'", Atom.to_string(operation.part), "', "]
+
+    case {Map.get(options, :source_type), Map.get(options, :timezone)} do
+      {:date, _zone} ->
+        ["DATE_TRUNC(", unit, "CAST(", expression, " AS TIMESTAMP))"]
+
+      {:naive_datetime, zone} when is_binary(zone) ->
+        utc = " AT TIME ZONE 'UTC'"
+        ["DATE_TRUNC(", unit, expression, utc, ", '", escape_literal(zone), "')", utc]
+
+      {_type, zone} when is_binary(zone) ->
+        ["DATE_TRUNC(", unit, expression, ", '", escape_literal(zone), "')"]
+
+      _no_zone ->
+        ["DATE_TRUNC(", unit, expression, ")"]
+    end
   end
 
   defp datetime_expression(%DateTimeOperation{} = operation) do
@@ -784,19 +805,27 @@ defmodule SelectoDBPostgreSQL.Dialect do
   def render_json_extraction(%Extraction{} = fragment, _selecto) do
     column_ref = qualified_column(fragment.column, fragment.table_alias)
 
-    extraction =
-      case fragment.path do
-        [key] ->
-          operator = if fragment.as_text, do: "->>", else: "->"
-          [column_ref, operator, "'", escape_literal(key), "'"]
-
-        keys ->
-          operator = if fragment.as_text, do: "#>>", else: "#>"
-          path = keys |> Enum.map(&["'", escape_literal(&1), "'"]) |> Enum.intersperse(", ")
-          [column_ref, operator, "ARRAY[", path, "]"]
-      end
-
+    extraction = json_at(column_ref, fragment.path, fragment.as_text)
     {:ok, cast_json(extraction, fragment.cast)}
+  end
+
+  # `->` with a text finds object keys only, and may have an index. A number can be
+  # an array element as well, which `#>` finds.
+  defp json_at(document, [key], as_text) do
+    if to_string(key) =~ ~r/\A\s*[+-]?\d+\z/ do
+      [document, if(as_text, do: " #>> ", else: " #> "), json_segments([key])]
+    else
+      [document, if(as_text, do: "->>", else: "->"), "'", escape_literal(key), "'"]
+    end
+  end
+
+  defp json_at(document, keys, as_text),
+    do: [document, if(as_text, do: "#>>", else: "#>"), json_segments(keys)]
+
+  defp json_segments([]), do: "'{}'"
+
+  defp json_segments(keys) do
+    ["ARRAY[", keys |> Enum.map(&["'", escape_literal(&1), "'"]) |> Enum.intersperse(", "), "]"]
   end
 
   @impl true
@@ -805,31 +834,16 @@ defmodule SelectoDBPostgreSQL.Dialect do
     {:ok, [qualified_column(fragment.column, fragment.table_alias), " @> '", encoded, "'::jsonb"]}
   end
 
+  # `#>` finds object keys and array elements; JSON null is not SQL NULL, so a
+  # path that holds it exists.
   @impl true
-  def render_json_key_exists(%KeyExists{} = fragment, selecto) do
-    column_ref = qualified_column(fragment.column, fragment.table_alias)
-
-    case fragment.path do
-      [key] ->
-        {:ok, [column_ref, " ? '", escape_literal(key), "'"]}
-
-      keys ->
-        {parent, [key]} = Enum.split(keys, -1)
-
-        with {:ok, extraction} <-
-               render_json_extraction(
-                 %Extraction{
-                   column: fragment.column,
-                   path: parent,
-                   as_text: false,
-                   table_alias: fragment.table_alias
-                 },
-                 selecto
-               ) do
-          {:ok, [extraction, " ? '", escape_literal(key), "'"]}
-        end
-    end
+  def render_json_key_exists(%KeyExists{path: [_segment | _rest] = path} = fragment, _selecto) do
+    column = qualified_column(fragment.column, fragment.table_alias)
+    {:ok, [column, " #> ", json_segments(path), " IS NOT NULL"]}
   end
+
+  def render_json_key_exists(%KeyExists{}, _selecto),
+    do: {:error, Selecto.Error.validation_error("a JSON path needs at least one segment", %{})}
 
   @impl true
   def render_json_array_contains(%ArrayContains{} = fragment, selecto) do
@@ -884,9 +898,24 @@ defmodule SelectoDBPostgreSQL.Dialect do
     {:ok, [operation_column(operation), " <@ '", encoded, "'::jsonb"]}
   end
 
-  defp json_operation(%Operation{operation: kind} = operation, selecto)
-       when kind in [:json_exists, :json_path_exists] do
+  defp json_operation(%Operation{operation: :json_path_exists} = operation, selecto) do
     render_json_key_exists(operation_key_exists(operation), selecto)
+  end
+
+  # An object key or a string array element, without the `?` operator, which
+  # some drivers read as a placeholder.
+  defp json_operation(%Operation{operation: :json_exists} = operation, selecto) do
+    case Enum.split(parse_operation_path(operation.path), -1) do
+      {_parent, []} ->
+        {:error, Selecto.Error.validation_error("json_exists needs a key or an element", %{})}
+
+      {parent, [key]} ->
+        with {:ok, value} <- json_parent(operation, parent, selecto) do
+          element = key |> Jason.encode!() |> escape_literal()
+          found = json_at(value, [key], false)
+          {:ok, ["(", value, " @> '", element, "'::jsonb OR ", found, " IS NOT NULL)"]}
+        end
+    end
   end
 
   defp json_operation(%Operation{operation: :json_agg} = operation, _selecto) do
@@ -1353,10 +1382,29 @@ defmodule SelectoDBPostgreSQL.Dialect do
     }
   end
 
+  defp json_parent(operation, [], _selecto), do: {:ok, operation_column(operation)}
+
+  defp json_parent(operation, path, selecto) do
+    render_json_extraction(
+      %Extraction{
+        column: operation.column,
+        path: path,
+        as_text: false,
+        table_alias: operation.table_alias
+      },
+      selecto
+    )
+  end
+
+  # A path names one place, counted from the start of an array.
   defp operation_key_exists(operation) do
+    path = parse_operation_path(operation.path)
+    from_end = Enum.find(path, &(&1 =~ ~r/\A-[0-9]+\z/))
+    if from_end, do: invalid_path_segment!(from_end)
+
     %KeyExists{
       column: operation.column,
-      path: parse_operation_path(operation.path),
+      path: path,
       table_alias: operation.table_alias
     }
   end
@@ -1396,18 +1444,24 @@ defmodule SelectoDBPostgreSQL.Dialect do
 
   defp json_value(value), do: ["'", value |> inspect() |> escape_literal(), "'"]
 
-  defp postgres_path(path) do
-    path = parse_operation_path(path)
-    ["ARRAY[", path |> Enum.map(&["'", escape_literal(&1), "'"]) |> Enum.intersperse(", "), "]"]
-  end
+  defp postgres_path(path), do: path |> parse_operation_path() |> json_segments()
 
   defp parse_operation_path(nil), do: []
 
+  # `$.a[0]`, `$[0]` and `a` alike.
   defp parse_operation_path(path) do
-    path
-    |> String.replace_prefix("$.", "")
-    |> String.split(~r/[\.\[\]]/, trim: true)
+    segments =
+      path
+      |> String.replace(~r/\A\$(?=[.\[]|\z)/, "")
+      |> String.split(~r/[\.\[\]]/, trim: true)
+
+    # `#>` would look for a key of that name.
+    if "*" in segments, do: invalid_path_segment!("*")
+    segments
   end
+
+  defp invalid_path_segment!(segment),
+    do: raise(ArgumentError, "invalid JSON path segment: #{inspect(segment)}")
 
   defp json_array_expression(fragment, selecto) do
     render_json_extraction(

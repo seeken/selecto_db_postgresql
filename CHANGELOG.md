@@ -3,6 +3,14 @@
 Unreleased
 ----------
 
+- `date_trunc` for `Selecto.Expr.date_trunc/3`: a date, timestamp or instant, truncated to a timestamp of the same kind, in a named zone when one is given.
+
+- JSON path existence is written `col #> ARRAY['a', 'b'] IS NOT NULL` instead of with the `?` operator, which some drivers read as a placeholder. It also follows array indexes. For a row without a document it is now false, not NULL, so its negation includes that row.
+
+- A JSON path may start with an index, as in `$[0].name`, or be one, as in `$.0`. Both found nothing in an array, without an error. A number also names an array element in `json_exists`.
+
+- A wildcard in a JSON path, as in `$.k[*]`, raises `invalid JSON path segment`, as on MySQL, MariaDB and SQLite. Before, it found nothing, without an error. So does a negative index in a path existence filter; JSON extraction still counts from the end of an array with it.
+
 - `introspect_table/3` also returns `primary_key_constraint`, `unique_constraints`, `check_constraints`, `foreign_keys` (one entry per column, with `constraint_name`, `on_delete` and `on_update`) and `indexes`. Each column gains `physical_type`, `identity`, `generated` and `generated_expression`. The earlier members are unchanged.
 
 - The primary key of a table or schema whose name needs quoting is now found.
