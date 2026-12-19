@@ -91,6 +91,11 @@ defmodule SelectoDBPostgreSQL.DirectWriteIntegrationTest do
     assert {:error, %{code: :query_rule_violation}} = create.("S1", values.("S2", "S1"))
     assert {:error, %{code: :query_rule_violation}} = create.("S1", values.("S1", "S2"))
 
+    engine = %{ctx.runtime | domain: orders, set: %{filtered: []}}
+    engine = Selecto.Tenant.host_filter(engine, {"site", "S1"})
+    create_at = &DirectWrite.execute_graph(orders, engine, values.(&1, &1))
+    assert {:error, %{code: :query_rule_violation}} = create_at.("S2")
+
     sites = {:in, ["S1", "S3"]}
     assert {:ok, _result} = create.(sites, values.("S1", "S3"))
     assert {:error, %{code: :query_rule_violation}} = create.(sites, values.("S1", "S2"))

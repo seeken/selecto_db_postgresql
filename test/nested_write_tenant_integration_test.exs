@@ -55,13 +55,13 @@ defmodule SelectoDBPostgreSQL.NestedWriteTenantIntegrationTest do
   end
 
   for {limit, scopes} <- [
-        # Filters of the tenant context name the site themselves.
+        # A host's tenant filters name the site themselves.
         with_tenant: [[], ["orders"], ["lines"], ["orders", "lines"]],
         context: [[], ["orders"], ["lines"], ["orders", "lines"]],
         option: [[], ["orders"], ["lines"], ["orders", "lines"]],
-        # Other filters are the site's where the order is written under it.
-        domain: [["orders"], ["orders", "lines"]],
-        require_tenant_filter: [["orders"], ["orders", "lines"]]
+        require_tenant_filter: [[], ["orders"], ["lines"], ["orders", "lines"]],
+        # A domain's filters are the site's where the order is written under it.
+        domain: [["orders"], ["orders", "lines"]]
       ],
       scoped <- scopes do
     describe "a site from #{limit}, written under by #{inspect(scoped)}" do
@@ -157,6 +157,103 @@ defmodule SelectoDBPostgreSQL.NestedWriteTenantIntegrationTest do
            ] = lines(db)
   end
 
+  # The lines have no tenant of their own: theirs is that of their order.
+  test "no write reaches the line of another tenant's order", %{db: db} do
+    sql(db, "INSERT INTO orders VALUES (2, 'beta', 'S1', 'old')")
+    sql(db, "INSERT INTO lines VALUES (5, 2, 'beta', 'S1', 'old')")
+    before = lines(db)
+
+    lines =
+      "lines"
+      |> domain(%{id: :integer, order_id: :integer, note: :string}, [])
+      |> update_in([:source], &Map.delete(&1, :tenant_field))
+      |> update_in([:writes], &Map.delete(&1, :scope))
+      |> put_in([:writes, :operations, :upsert, :conflict_targets], [["id"]])
+
+    orders = put_in(orders([]), [:writes, :relationships, :lines, :domain], lines)
+
+    for engine <- [
+          engine(orders, db),
+          orders
+          |> update_in([:writes], &Map.delete(&1, :scope))
+          |> configure(db)
+          |> Selecto.Tenant.require_tenant_filter({"tenant_id", "acme"})
+        ] do
+      for lines <- [
+            [%{"id" => 5, "note" => "taken"}],
+            %{"mode" => "delta", "upsert" => [%{"id" => 5, "note" => "taken"}]},
+            %{"mode" => "delta", "update" => [%{"id" => 5, "note" => "taken"}]},
+            %{"mode" => "delta", "delete" => [%{"id" => 5}]}
+          ] do
+        assert {lines, {:error, _error}} = {lines, write(engine, lines)}
+        assert lines(db) == before
+      end
+
+      # Its own line can be upserted.
+      own = %{"mode" => "delta", "upsert" => [%{"id" => 1, "note" => "old"}]}
+      assert {:ok, _result} = write(engine, own)
+    end
+  end
+
+  describe "a root and lines that declare different tenant fields" do
+    setup %{db: db} do
+      sql(db, "UPDATE orders SET site_id = 'acme'")
+      :ok
+    end
+
+    test "a limit on the root's reaches the columns that a bound tenant does", %{db: db} do
+      for field <- [:site_id, :tenant_id, nil], change <- ["update", "delete"] do
+        engine = declared(:tenant_id, field) |> configure(db)
+        bound = reached(db, Selecto.with_tenant(engine, "acme"), change)
+        assert {field, bound} == {field, if(field == :site_id, do: [1], else: [1, 2])}
+
+        for limit <- [:host_filter, :require_tenant_filter, :mark_host_scope],
+            value <- ["acme", {:in, ["acme", "another"]}, {:!=, "beta"}] do
+          limited = limit(engine, limit, {"tenant_id", value})
+
+          assert {field, limit, value, reached(db, limited, change)} ==
+                   {field, limit, value, bound}
+
+          reset_lines(db)
+          assert {:ok, _result} = limited |> write([])
+
+          assert {field, limit, value, line_ids(db)} ==
+                   {field, limit, value, [1, 2, 3, 4] -- bound}
+        end
+      end
+    end
+
+    test "a limit on the lines' alone is refused", %{db: db} do
+      engine = declared(:site_id, :tenant_id) |> configure(db)
+
+      for limit <- [:host_filter, :mark_host_scope],
+          value <- ["acme", {:in, ["acme", "another"]}, {:!=, "beta"}] do
+        limited = limit(engine, limit, {"tenant_id", value})
+
+        for lines <- [
+              [],
+              %{"mode" => "delta", "update" => [%{"id" => 3, "note" => "taken"}]},
+              %{"mode" => "delta", "delete" => [%{"id" => 3}]}
+            ] do
+          reset_lines(db)
+          assert {:error, %{code: :unbound_child_tenant}} = limited |> write(lines)
+          assert line_ids(db) == [1, 2, 3, 4]
+        end
+
+        # Beside a limit on the root's own, which the lines take on theirs.
+        settled = limit(limited, limit, {"site_id", "acme"})
+        assert reached(db, settled, "update") == [1]
+        unsettled = limit(limited, limit, {"site_id", {:!=, "another"}})
+        assert reached(db, unsettled, "update") == []
+        assert {:ok, _result} = limited |> Selecto.with_tenant("acme") |> write([])
+      end
+
+      # This one limits each child that has the column.
+      limited = Selecto.Tenant.require_tenant_filter(engine, {"tenant_id", "acme"})
+      assert reached(db, limited, "update") == [1, 2]
+    end
+  end
+
   defp update(%{db: db, limit: limit, scoped: scoped}, lines) do
     {engine, opts} = limited(limit, orders(scoped), db)
     write(engine, lines, opts)
@@ -187,6 +284,54 @@ defmodule SelectoDBPostgreSQL.NestedWriteTenantIntegrationTest do
 
   defp limited(:require_tenant_filter, domain, db),
     do: {domain |> engine(db) |> Selecto.Tenant.require_tenant_filter(@site), []}
+
+  # The lines that a write naming one of them changes or deletes.
+  defp reached(db, engine, change) do
+    for id <- 1..4,
+        reset_lines(db),
+        lines = %{"mode" => "delta", change => [%{"id" => id, "note" => "new"} |> line(change)]},
+        match?({:ok, _result}, engine |> write(lines)),
+        do: id
+  end
+
+  defp line(attrs, "delete"), do: Map.delete(attrs, "note")
+  defp line(attrs, _change), do: attrs
+
+  # Tenant and site of the four lines.
+  defp reset_lines(db) do
+    sql(db, "DELETE FROM lines")
+
+    for {{tenant, site}, id} <-
+          Enum.with_index(
+            [{"acme", "acme"}, {"acme", "beta"}, {"beta", "beta"}, {"beta", "acme"}],
+            1
+          ) do
+      sql(
+        db,
+        "INSERT INTO lines (id, order_id, tenant_id, site_id, note) " <>
+          "VALUES (#{id}, 1, '#{tenant}', '#{site}', 'old')"
+      )
+    end
+  end
+
+  defp line_ids(db), do: List.flatten(sql(db, "SELECT id FROM lines ORDER BY id"))
+
+  defp limit(engine, :mark_host_scope, filter),
+    do: engine |> Selecto.filter(filter) |> Selecto.Tenant.mark_host_scope()
+
+  defp limit(engine, function, filter), do: apply(Selecto.Tenant, function, [engine, filter])
+
+  # Their write scopes left out, which need a bound tenant.
+  defp declared(root, lines) do
+    path = [:writes, :relationships, :lines, :domain]
+    unscoped = fn domain -> update_in(domain, [:writes], &Map.delete(&1, :scope)) end
+    domain = [] |> orders() |> unscoped.() |> update_in(path, unscoped)
+    domain = put_in(domain, [:source, :tenant_field], root)
+
+    if lines,
+      do: put_in(domain, path ++ [:source, :tenant_field], lines),
+      else: update_in(domain, path ++ [:source], &Map.delete(&1, :tenant_field))
+  end
 
   defp engine(domain, db), do: domain |> configure(db) |> Selecto.with_tenant("acme")
 
