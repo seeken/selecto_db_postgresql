@@ -220,7 +220,7 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
 
     independent = %{
       plain: base,
-      # The server casts in its session's zone, sampled or not.
+      # The server casts in its session's zone. A sample names that zone, with the same rows.
       server_day: select.(["id", "at_day"]),
       key: filter.({"id", 1}),
       instant: filter.({"at", {:>, ~U[2026-12-01 00:00:00Z]}}),
@@ -259,8 +259,12 @@ defmodule SelectoDBPostgreSQL.ReadClockSkipIntegrationTest do
       end
 
       for {name, query} <- independent do
-        assert {zone, name, rows(query)} == {zone, name, rows(sampled_independent[name])}
-        assert_received {:kept, false}, "#{name} changes with the clock, or was sampled"
+        # PostgreSQL names an unaliased cast after its argument, so not by column.
+        {rows, _columns} = rows(query)
+        {sampled_rows, _columns} = rows(sampled_independent[name])
+        assert {zone, name, rows} == {zone, name, sampled_rows}
+        assert_received {:kept, changes?}, "#{name} was sampled"
+        assert changes? == (name == :server_day), "#{name} changes with the clock"
       end
     end
   end

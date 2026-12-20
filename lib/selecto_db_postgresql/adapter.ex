@@ -1784,19 +1784,20 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp raw_preview_write(connection, %Graph{} = graph, opts) do
     with :ok <- validate_write_graph(graph) do
-      GraphCompiler.preview(graph, graph_server_major(connection, opts), opts)
+      server_major = graph_server_major(connection, opts)
+      GraphCompiler.preview(graph, server_major, with_session_zone(opts, connection))
     end
   end
 
-  defp raw_preview_write(_connection, %Batch{} = batch, opts) do
+  defp raw_preview_write(connection, %Batch{} = batch, opts) do
     with :ok <- validate_write_batch(batch) do
-      WriteCompiler.preview(batch, opts)
+      WriteCompiler.preview(batch, with_session_zone(opts, connection))
     end
   end
 
-  defp raw_preview_write(_connection, %Command{} = command, opts) do
+  defp raw_preview_write(connection, %Command{} = command, opts) do
     with :ok <- validate_write_command(command) do
-      WriteCompiler.preview(command, opts)
+      WriteCompiler.preview(command, with_session_zone(opts, connection))
     end
   end
 
@@ -1996,8 +1997,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def load_candidate_state(connection, %CandidateRequest{} = request, opts) do
     with :ok <- validate_candidate_request(request),
          {:ok, predicate} <-
-           WriteCompiler.compile_predicate(request.parent_command.predicate,
-             context: request.context
+           WriteCompiler.compile_predicate(
+             request.parent_command.predicate,
+             with_session_zone([context: request.context], connection)
            ),
          parent_query =
            "SELECT #{quote_identifier(request.parent_key)} FROM " <>
@@ -2036,8 +2038,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
     with :ok <- validate_record_request(request),
          :ok <- ensure_upsert_serializable(connection, request, opts),
          {:ok, predicate} <-
-           WriteCompiler.compile_predicate(request.predicate,
-             context: request.context
+           WriteCompiler.compile_predicate(
+             request.predicate,
+             with_session_zone([context: request.context], connection)
            ),
          fields = request.fields |> Enum.map(&to_string/1) |> Enum.uniq() |> Enum.sort(),
          selected = Enum.map_join(fields, ", ", &quote_identifier/1),
@@ -2135,8 +2138,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
          true <- root_command.operation in [:update, :delete],
          false <- is_nil(root_command.predicate),
          {:ok, predicate} <-
-           WriteCompiler.compile_predicate(root_command.predicate,
-             context: Keyword.get(opts, :context, %{})
+           WriteCompiler.compile_predicate(
+             root_command.predicate,
+             with_session_zone([context: Keyword.get(opts, :context, %{})], connection)
            ),
          query =
            "SELECT #{quote_identifier(parent_key)} FROM #{quote_relation(root_command.relation)} " <>
@@ -2727,8 +2731,26 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  defp with_write_transaction(connection, opts, fun),
-    do: with_postgres_transaction(connection, opts, fun)
+  defp with_write_transaction(connection, opts, fun) do
+    with_postgres_transaction(connection, opts, fn transactional_connection, opts ->
+      fun.(transactional_connection, with_session_zone(opts, transactional_connection))
+    end)
+  end
+
+  # The compiler asks only for a filter whose reading has no zone. A preview may
+  # have no connection; its statement then casts in the session that runs it.
+  defp with_session_zone(opts, connection) when connection in [nil, :compile_only], do: opts
+
+  defp with_session_zone(opts, connection),
+    do: Keyword.put(opts, :session_zone, fn -> session_zone(connection) end)
+
+  defp session_zone(connection) do
+    case execute_statement(connection, "SHOW TIME ZONE", [], []) do
+      {:ok, %{rows: [[zone]]}} -> {:ok, zone}
+      {:ok, _unreadable} -> {:error, write_error(:execution_failed, :session_time_zone)}
+      {:error, reason} -> {:error, write_error(:execution_failed, reason)}
+    end
+  end
 
   defp verify_native_constraints(_connection, %Command{native_constraints: []}, _declared, _opts),
     do: :ok

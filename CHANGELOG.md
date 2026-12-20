@@ -6,6 +6,8 @@ Unreleased
 - Security: the tenant guard of a reference takes a list of tenants, so that a write under a limit such as `{"tenant_id", {:in, [7, 8]}}` cannot refer to another tenant's row. Needs the `selecto` release that sends the list.
 
 - The lock file takes `decimal` 3.2.1, which fixes [EEF-CVE-2026-137152](https://osv.dev/vulnerability/EEF-CVE-2026-137152): a long text could stall the parser. A host's own lock file decides for the host, so update `decimal` there too.
+- Breaking: updates and deletes compare dates and times as reads do, so they choose the rows that a read of the same filter shows: values without an offset in the zone of the enforced query, else the host's or the session's, and epoch columns with fractions of a second. See the changelog of selecto, and review deletes.
+- Renders the text of an instant in a named zone, and text without a zone as an instant in one, for the computed values of selecto.
 
 - `date_trunc` for `Selecto.Expr.date_trunc/3`: a date, timestamp or instant, truncated to a timestamp of the same kind, in a named zone when one is given.
 
