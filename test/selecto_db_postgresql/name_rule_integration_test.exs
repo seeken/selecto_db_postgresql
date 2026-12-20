@@ -880,10 +880,18 @@ defmodule SelectoDBPostgreSQL.NameRuleIntegrationTest do
                raw
       end
 
-      assert outcome(nested_filter(products, "selecto_root.name <> 'O''Brien $1'")) == [["a"]]
+      # PostgreSQL 19 no longer accepts the setting, so no such session answers.
+      if server_version(ctx.conn) < 190_000 do
+        assert outcome(nested_filter(products, "selecto_root.name <> 'O''Brien $1'")) == [["a"]]
+      end
     after
       GenServer.stop(c)
     end
+  end
+
+  defp server_version(connection) do
+    {:ok, %{rows: [[version]]}} = Adapter.execute(connection, "SHOW server_version_num", [], [])
+    String.to_integer(version)
   end
 
   test "a nested fragment's refusal comes back typed from every execute entry point", ctx do

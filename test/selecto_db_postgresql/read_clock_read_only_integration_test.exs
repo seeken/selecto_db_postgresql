@@ -13,6 +13,12 @@ defmodule SelectoDBPostgreSQL.ReadClockReadOnlyIntegrationTest do
   end
 
   setup do
+    # With the default 256 names, two statements of one test sometimes share one,
+    # and preparing them again adds round trips.
+    previous = Application.get_env(:selecto_db_postgresql, :statement_cache, true)
+    Application.put_env(:selecto_db_postgresql, :statement_cache, 1_000_000)
+    on_exit(fn -> Application.put_env(:selecto_db_postgresql, :statement_cache, previous) end)
+
     opts = Keyword.put(ConnectionOptions.options(), :pool_size, 1)
     pool = start_supervised!({Postgrex, opts})
     table = "ro_clock_#{System.unique_integer([:positive])}"

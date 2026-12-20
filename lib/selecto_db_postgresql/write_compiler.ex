@@ -590,6 +590,9 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
+  def compile_value({:literal, {:system, :utc_now}}, _opts, _offset),
+    do: {:ok, %{text: "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')", params: []}}
+
   def compile_value({:literal, value}, _opts, offset), do: parameter(value, offset)
 
   # A host-written text literal compared like the host's own query compares
