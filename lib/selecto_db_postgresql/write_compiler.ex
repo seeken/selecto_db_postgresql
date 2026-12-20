@@ -266,14 +266,23 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   defp foreign_key_guard_text(relation, target_field, value, {tenant_field, tenant}, offset) do
     alias_name = quote_identifier("selecto_fk_parent")
+    tenant_column = "#{alias_name}.#{quote_identifier(tenant_field)}"
+    tenants = List.wrap(tenant)
+
+    scope =
+      tenants
+      |> Enum.with_index(offset + 2)
+      |> Enum.map(fn {_tenant, index} -> guard_equality(tenant_column, "$#{index}") end)
+      |> any_of()
 
     {"EXISTS (SELECT 1 FROM #{quote_relation(relation)} AS #{alias_name} " <>
        "WHERE " <>
        guard_equality("#{alias_name}.#{quote_identifier(target_field)}", "$#{offset + 1}") <>
-       " AND " <>
-       guard_equality("#{alias_name}.#{quote_identifier(tenant_field)}", "$#{offset + 2}") <> ")",
-     [value, tenant]}
+       " AND #{scope})", [value | tenants]}
   end
+
+  defp any_of([text]), do: text
+  defp any_of(texts), do: "(#{Enum.join(texts, " OR ")})"
 
   # Resolve equality like a read or the referenced key's native comparison.
   defp guard_equality(left, right), do: "#{left} = #{right}"

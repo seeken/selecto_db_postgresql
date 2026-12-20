@@ -319,6 +319,35 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              "INSERT INTO items (\"name\", account_id) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = $3)"
   end
 
+  test "a foreign-key guard takes one tenant or several" do
+    for {tenants, scope, params} <- [
+          {7, "selecto_fk_parent.tenant_id = $3)", [42, 42, 7]},
+          {[7, 8], "(selecto_fk_parent.tenant_id = $3 OR selecto_fk_parent.tenant_id = $4))",
+           [42, 42, 7, 8]}
+        ] do
+      guard = %{
+        field: :account_id,
+        relation: "accounts",
+        target_field: :id,
+        tenant_field: :tenant_id,
+        tenant_value: tenants
+      }
+
+      {:ok, command} =
+        Command.new(%{
+          operation: :insert,
+          relation: :items,
+          assignments: [%{field: :account_id, value: {:literal, 42}}],
+          metadata: %{foreign_key_guards: [guard]}
+        })
+
+      assert {:ok, %{statements: [%{text: sql, params: ^params}]}} =
+               Adapter.preview_write(:unused, command)
+
+      assert String.ends_with?(sql, "selecto_fk_parent.id = $2 AND " <> scope)
+    end
+  end
+
   test "portable ISO dates become driver values only for domain-typed assignments and predicates" do
     {:ok, command} =
       Command.new(%{
