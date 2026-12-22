@@ -9,6 +9,8 @@ defmodule SelectoDBPostgreSQL.PostImage do
   # returned only when its tuple satisfies the scope. No key is re-read.
   @truth "selecto_post_image_key_0"
 
+  def prepare(%Command{metadata: %{reference_only: true}} = command), do: {:plain, command}
+
   def prepare(%Command{metadata: %{post_image: %{predicate: _}}, operation: operation} = command)
       when operation in [:insert, :update, :upsert], do: {:post_image, command}
 

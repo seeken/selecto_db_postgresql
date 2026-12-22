@@ -125,6 +125,26 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   defp guarded_values_clause(values, guard),
     do: "SELECT #{Enum.join(values, ", ")} WHERE #{guard}"
 
+  defp compile_update(%Command{metadata: %{reference_only: true}} = command, opts) do
+    with true <-
+           not is_nil(command.predicate) or
+             {:error,
+              Error.new(:missing_predicate, "reference-only anchor requires a portable predicate")},
+         true <-
+           command.assignments == [] or
+             {:error,
+              Error.new(:invalid_command, "reference-only anchor cannot include assignments")},
+         {:ok, projection} <- compile_anchor_projection(command.returning),
+         {:ok, predicate} <- compile_predicate(command.predicate, opts, 0) do
+      {:ok,
+       %{
+         text:
+           "SELECT #{projection} FROM #{quote_relation(command.relation)} WHERE #{predicate.text} FOR UPDATE",
+         params: predicate.params
+       }}
+    end
+  end
+
   defp compile_update(%Command{} = command, opts) do
     with true <-
            not is_nil(command.predicate) or
@@ -641,6 +661,15 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   end
 
   defp parameter(value, offset), do: {:ok, %{text: "$#{offset + 1}", params: [value]}}
+
+  defp compile_anchor_projection(:all), do: {:ok, "*"}
+
+  defp compile_anchor_projection(fields) when is_list(fields) and fields != [],
+    do: {:ok, Enum.map_join(fields, ", ", &quote_identifier/1)}
+
+  defp compile_anchor_projection(_returning) do
+    {:error, Error.new(:invalid_command, "reference-only anchor requires returning fields")}
+  end
 
   defp compile_returning(:none), do: {:ok, ""}
   defp compile_returning(:all), do: {:ok, " RETURNING *"}

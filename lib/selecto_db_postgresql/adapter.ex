@@ -1673,6 +1673,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       upsert: true,
       delete: true,
       write_graph: true,
+      reference_only_root: true,
       prepared_candidate_state: true,
       graph_domain_inference: true,
       native_rule_candidates: true,
@@ -2574,12 +2575,18 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, statement} <- WriteCompiler.compile(command, opts),
          {:ok, query_result} <- execute_guarded_statement(connection, command, statement, opts),
          {:ok, affected_rows} <- enforce_cardinality(command, query_result) do
+      reference_only? = Map.get(command.metadata, :reference_only) == true
+
       {:ok,
        %Result{
          operation: command.operation,
-         affected_rows: affected_rows,
+         affected_rows: if(reference_only?, do: 0, else: affected_rows),
          rows: result_rows(query_result),
-         metadata: %{dialect: :postgresql}
+         metadata:
+           if(reference_only?,
+             do: %{dialect: :postgresql, reference_only: true},
+             else: %{dialect: :postgresql}
+           )
        }}
     else
       {:error, %WriteParameter.StaleStatement{} = stale} ->
