@@ -108,8 +108,8 @@ defmodule SelectoDBPostgreSQL.UnusedJoinIntegrationTest do
 
   test "a used join still reads its table: a missing one is the server's error", ctx do
     for query <- [
-          Selecto.select(q(ctx), ["id", "allocations.id"]),
-          q(ctx) |> Selecto.select(["id"]) |> Selecto.filter({"allocations.line_id", 1})
+          Selecto.select(q(ctx), ["id", "lines.allocations.id"]),
+          q(ctx) |> Selecto.select(["id"]) |> Selecto.filter({"lines.allocations.line_id", 1})
         ] do
       assert {:error, %Selecto.Error{details: %{sqlstate: "42P01"}}} = Selecto.execute(query)
     end
@@ -128,6 +128,6 @@ defmodule SelectoDBPostgreSQL.UnusedJoinIntegrationTest do
       )
 
     {:ok, _} = Adapter.execute(ctx.conn, "INSERT INTO line_allocations VALUES (5, 11)", [], [])
-    assert outcome(Selecto.select(q(ctx), ["id", "allocations.id"])) == [[1, 5], [2, nil]]
+    assert outcome(Selecto.select(q(ctx), ["id", "lines.allocations.id"])) == [[1, 5], [2, nil]]
   end
 end
