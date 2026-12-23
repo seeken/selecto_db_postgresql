@@ -510,6 +510,18 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
+  # The driver has no message for one of these beside a decimal.
+  def compile_field_value(field, {:literal, value}, opts, offset)
+      when (is_atom(value) and not is_nil(value)) or
+             (is_struct(value) and not is_struct(value, Decimal) and
+                not is_struct(value, TypedParam)) do
+    type = written_type(to_string(field), Keyword.get(opts, :write_field_types, %{}))
+
+    if type in ["decimal", "numeric"],
+      do: invalid_value("invalid decimal write value", to_string(field), type),
+      else: compile_value({:literal, value}, opts, offset)
+  end
+
   def compile_field_value(_field, value, opts, offset), do: compile_value(value, opts, offset)
 
   defp mark_write_parameter(field, value, opts) when is_binary(value) do
@@ -554,6 +566,8 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
+  @text_free ~w(integer bigint float boolean)
+
   defp compile_text_value(field, value, opts, offset) do
     types = Keyword.get(opts, :write_field_types, %{})
 
@@ -562,16 +576,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     else
       field_name = to_string(field)
 
-      type =
-        case Map.fetch(types, field_name) do
-          {:ok, type} ->
-            to_string(type)
-
-          :error ->
-            Enum.find_value(types, fn {key, type} ->
-              if to_string(key) == field_name, do: to_string(type)
-            end)
-        end
+      type = written_type(field_name, types)
 
       case typed_value(type, value) do
         {:ok, normalized} ->
@@ -579,18 +584,38 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
         {:error, _} ->
           message =
-            if type in ["decimal", "numeric"],
-              do: "invalid decimal write value",
-              else: "invalid ISO temporal write value"
+            cond do
+              type in ["decimal", "numeric"] -> "invalid decimal write value"
+              type in @text_free -> "the value is not one of the column's type"
+              true -> "invalid ISO temporal write value"
+            end
 
-          {:error, Error.new(:invalid_value, message, details: %{field: field_name, type: type})}
+          invalid_value(message, field_name, type)
       end
+    end
+  end
+
+  defp invalid_value(message, field, type),
+    do: {:error, Error.new(:invalid_value, message, details: %{field: field, type: type})}
+
+  defp written_type(field, types) do
+    case Map.fetch(types, field) do
+      {:ok, type} ->
+        to_string(type)
+
+      :error ->
+        Enum.find_value(types, fn {key, type} ->
+          if to_string(key) == field, do: to_string(type)
+        end)
     end
   end
 
   defp typed_value(type, value) when type in ["decimal", "numeric"] do
     with :error <- DecimalText.parse(value, DecimalText.limits()), do: {:error, :invalid_decimal}
   end
+
+  # The driver takes no text for one of these, not even "12".
+  defp typed_value(type, _value) when type in @text_free, do: {:error, :invalid_text}
 
   defp typed_value("date", value), do: Date.from_iso8601(value)
 

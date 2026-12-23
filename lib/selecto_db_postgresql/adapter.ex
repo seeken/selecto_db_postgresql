@@ -5091,6 +5091,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
+  # The driver knows the type that each parameter has in the database, and refuses
+  # a value of another before the statement runs, as Jason and Protocol do for one
+  # that JSON has no form for. The message holds the value.
+  defp write_error(_type, {:query_exception, exception, _message})
+       when exception in [DBConnection.EncodeError, Jason.EncodeError, Protocol.UndefinedError] do
+    Error.new(:invalid_value, "a value is not one of its column's type",
+      details: %{adapter: :postgresql}
+    )
+  end
+
   defp write_error(type, %Postgrex.Error{} = reason) do
     write_error(type, reason, nil)
   end

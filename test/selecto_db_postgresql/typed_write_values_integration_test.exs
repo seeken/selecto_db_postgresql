@@ -18,7 +18,18 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
     {:amount, "-0.5", Decimal.new("-0.5")},
     {:amount, "1e3", Decimal.new("1000")},
     {:amount, Decimal.new("12.5"), Decimal.new("12.5")},
-    {:amount, 12, Decimal.new("12")}
+    {:amount, 12, Decimal.new("12")},
+    {:size, 12, 12},
+    {:active, true, true},
+    {:ratio, 1.5, 1.5},
+    {:ratio, 2, 2.0},
+    {:doc, %{"a" => [1]}, %{"a" => [1]}},
+    {:doc, ["x"], ["x"]},
+    {:doc, "x", "x"},
+    {:doc, 12, 12},
+    {:sizes, [1, nil], [1, nil]},
+    {:sizes, [], []},
+    {:tags, ["x"], ["x"]}
   ]
 
   @invalid [
@@ -28,8 +39,32 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
     amount: "abc",
     amount: "12abc",
     amount: "",
-    amount: "0x10"
+    amount: "0x10",
+    amount: true,
+    amount: :one,
+    amount: ~D[2026-01-12],
+    size: "x",
+    size: "12",
+    size: "",
+    size: true,
+    size: 1.5,
+    size: 3_000_000_000,
+    active: "x",
+    active: "true",
+    active: 1,
+    ratio: "x",
+    ratio: true,
+    note: 12,
+    doc: %{"a" => {1, 2}},
+    doc: {1, 2},
+    sizes: ["x"],
+    sizes: "x",
+    sizes: 1,
+    tags: [1]
   ]
+
+  # A rule cannot be checked on a stored row with columns of these types.
+  @unruled [:ratio, :doc, :sizes, :tags]
 
   setup_all do
     schema = "selecto_typed_values_#{System.unique_integer([:positive])}"
@@ -43,7 +78,8 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
       sql(
         admin,
         "CREATE TABLE #{schema}.#{table} (id int PRIMARY KEY, #{parent}tenant_id text, " <>
-          "note text, code text, starts time, day date, amount numeric, UNIQUE (tenant_id, code))"
+          "note text, code text, starts time, day date, amount numeric, size int, active boolean, ratio float8, " <>
+          "doc jsonb, sizes int[], tags text[], UNIQUE (tenant_id, code))"
       )
     end
 
@@ -180,7 +216,9 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
   defp rule(domain, field, op) do
     bound = if op == "number.gt", do: %{bound: "0"}, else: %{}
 
-    Map.put(domain, :rules, %{
+    domain
+    |> without(@unruled)
+    |> Map.put(:rules, %{
       schema: "selecto.data_rules.v1",
       definitions: %{valid: %{version: 1, test: Map.put(bound, :op, op)}},
       normalizers: %{},
@@ -192,6 +230,13 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
         }
       }
     })
+  end
+
+  defp without(domain, fields) do
+    domain
+    |> update_in([:source, :fields], &(&1 -- fields))
+    |> update_in([:source, :columns], &Map.drop(&1, fields))
+    |> update_in([:writes, :fields], &Map.drop(&1, fields))
   end
 
   defp domain(change) do
@@ -221,7 +266,13 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
         code: %{type: :string},
         starts: %{type: :time},
         day: %{type: :date},
-        amount: %{type: :decimal}
+        amount: %{type: :decimal},
+        size: %{type: :integer},
+        active: %{type: :boolean},
+        ratio: %{type: :float},
+        doc: %{type: :jsonb},
+        sizes: %{type: {:array, :integer}},
+        tags: %{type: {:array, :string}}
       })
 
     %{

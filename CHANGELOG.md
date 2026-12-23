@@ -3,6 +3,8 @@
 Unreleased
 ----------
 
+- A value that its column cannot hold, such as `12` for a text column or `"x"` for an integer array, is refused with `:invalid_value`. Before, the write failed with `:execution_failed`. The statement was not run in either case.
+
 - Security: `SelectoDBPostgreSQL.PG18.compile_write_with_diff/3` refuses, with `:ungoverned_write`, a command that carries the checks of a governed write, such as `:post_image`, `:query_enforcement` or `:tenant_fields`, and an `:authorization` option. Before, it returned a statement without them. Its documentation says that it returns a statement and is no governed write.
 
 - Security: the stored row of a nested child is read and locked under the parent that the write names. Before, it was read by its own key, so a data rule could judge the child of another tenant's row, and the error told what it stored. Now it is that of a missing child, `:cardinality_mismatch`.
