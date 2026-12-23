@@ -373,7 +373,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
         adapter: SelectoDBPostgreSQL.Adapter,
         validate: false
       )
-      |> Selecto.select([{:sum, "amount"}])
+      |> Selecto.select(["region", {:sum, "amount"}])
       |> Selecto.group_by(rollup: ["region"])
       |> Selecto.order_by([{"region", :asc}])
 
@@ -382,6 +382,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
     assert String.contains?(sql, "rollup")
     assert String.contains?(sql, "select * from (")
     assert String.contains?(sql, ") as rollupfix")
+    assert sql =~ "order by 1 asc"
   end
 
   test "postgres 18 disables rollup compatibility wrapper" do
