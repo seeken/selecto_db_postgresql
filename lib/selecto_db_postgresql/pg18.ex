@@ -2,9 +2,10 @@ defmodule SelectoDBPostgreSQL.PG18 do
   @moduledoc """
   PostgreSQL 18 & 19 native SQL enhancements for `SelectoDBPostgreSQL`:
 
-    * **PG 18 `RETURNING OLD.*, NEW.*` (`SEL-315`)** — Single-round-trip
-      before/after audit diffs for `UPDATE`, `DELETE`, `INSERT`, and `UPSERT`,
-      gated behind `server_major >= 18`.
+    * **PG 18 `RETURNING OLD.*, NEW.*` (`SEL-315`)** — Statements that return
+      before/after audit diffs of an `UPDATE`, `DELETE`, `INSERT`, or `UPSERT` in
+      one round trip, gated behind `server_major >= 18`. They are no governed
+      writes.
     * **PG 19 `WAIT FOR LSN` (`SEL-316`)** — Validated read-your-writes replica
       barrier statements (`standby_replay`, `standby_write`, `standby_flush`,
       `primary_flush`).
@@ -20,6 +21,17 @@ defmodule SelectoDBPostgreSQL.PG18 do
   @new_prefix "__selecto_new_"
   @valid_wait_modes ~w(standby_replay standby_write standby_flush primary_flush)
 
+  # What the adapter still has to check or lock around the statement of a command.
+  @evidence [
+    :post_image,
+    :query_enforcement,
+    :bound_scope,
+    :tenant_fields,
+    :insert_admission,
+    :foreign_key_guards,
+    :reference_only
+  ]
+
   @doc """
   Compiles a write command with PG 18+ `RETURNING OLD."col", NEW."col"` projections
   when `server_major >= 18`.
@@ -27,6 +39,12 @@ defmodule SelectoDBPostgreSQL.PG18 do
   Returns `{:ok, %{statement: stmt, used_old_new?: true, diff_fields: fields}}`
   on PG 18+, or `{:ok, %{statement: stmt, used_old_new?: false, diff_fields: fields}}`
   on PG <= 17 so callers can fall back cleanly to a pre-read `SELECT ... FOR UPDATE`.
+
+  It only returns a statement. Whoever runs that statement makes no governed write:
+  nothing checks the domain, the tenant, the host's limits, or the rows it stores. So a
+  command that `SelectoUpdato` has bound to such checks, or an `:authorization` among
+  the options, is refused with `:ungoverned_write` on every server version. Run those
+  with `SelectoUpdato.execute/2`.
   """
   @spec compile_write_with_diff(Command.t(), [String.t() | atom()], keyword()) ::
           {:ok, map()} | {:error, Error.t()}
@@ -36,6 +54,14 @@ defmodule SelectoDBPostgreSQL.PG18 do
     fields = Enum.map(diff_fields, &to_string/1)
 
     cond do
+      governed?(command, opts) ->
+        {:error,
+         Error.new(
+           :ungoverned_write,
+           "a statement with a diff does not carry the checks of a governed write",
+           details: %{operation: command.operation, relation: command.relation}
+         )}
+
       fields == [] or not is_integer(server_major) or server_major < 18 or
           command.operation not in [:insert, :update, :upsert, :delete] ->
         with {:ok, stmt} <- WriteCompiler.compile(command, opts) do
@@ -74,6 +100,11 @@ defmodule SelectoDBPostgreSQL.PG18 do
            }}
         end
     end
+  end
+
+  defp governed?(%Command{metadata: metadata}, opts) do
+    not is_nil(Keyword.get(opts, :authorization)) or
+      Enum.any?(@evidence, &(Map.get(metadata || %{}, &1) not in [nil, [], false]))
   end
 
   @doc """

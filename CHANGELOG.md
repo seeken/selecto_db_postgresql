@@ -3,6 +3,8 @@
 Unreleased
 ----------
 
+- Security: `SelectoDBPostgreSQL.PG18.compile_write_with_diff/3` refuses, with `:ungoverned_write`, a command that carries the checks of a governed write, such as `:post_image`, `:query_enforcement` or `:tenant_fields`, and an `:authorization` option. Before, it returned a statement without them. Its documentation says that it returns a statement and is no governed write.
+
 - Security: the stored row of a nested child is read and locked under the parent that the write names. Before, it was read by its own key, so a data rule could judge the child of another tenant's row, and the error told what it stored. Now it is that of a missing child, `:cardinality_mismatch`.
 
 - Security: a foreign key guard with `presence: :optional` refuses a key that names another tenant's row and takes one that names none, for rows that share the key of the row they refer to. Before, such a guard was unknown.

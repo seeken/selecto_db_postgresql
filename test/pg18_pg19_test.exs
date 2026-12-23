@@ -1,10 +1,75 @@
 defmodule SelectoDBPostgreSQL.PG18PG19Test do
   use ExUnit.Case, async: true
 
-  alias Selecto.Write.Command
+  alias Selecto.Write.{Command, Error}
   alias SelectoDBPostgreSQL.PG18
 
   describe "PG 18+ RETURNING OLD/NEW audit diffs (SEL-315)" do
+    test "refuses a command whose checks the statement would not carry" do
+      cmd = %Command{
+        operation: :update,
+        relation: "orders",
+        assignments: [%{field: "status", value: {:literal, "shipped"}}],
+        predicate: {:eq, {:field, "id"}, {:literal, 42}}
+      }
+
+      governed = [
+        post_image: %{predicate: {:eq, {:field, "tenant_id"}, {:literal, 7}}},
+        query_enforcement: %{version: 1},
+        bound_scope: true,
+        tenant_fields: ["tenant_id"],
+        insert_admission: %{policy: :any},
+        foreign_key_guards: [%{field: "customer_id"}],
+        reference_only: true
+      ]
+
+      for server_major <- [17, 18], fields <- [["status"], []] do
+        compile = &PG18.compile_write_with_diff(&1, fields, [server_major: server_major] ++ &2)
+
+        for {key, value} <- governed do
+          assert {key, {:error, %Error{type: :ungoverned_write}}} =
+                   {key, compile.(%{cmd | metadata: %{key => value}}, [])}
+        end
+
+        assert {:error, %Error{type: :ungoverned_write}} = compile.(cmd, authorization: :any)
+
+        # Metadata that asks for no check.
+        assert {:ok, _} = compile.(%{cmd | metadata: %{tenant_fields: [], field_types: %{}}}, [])
+      end
+    end
+
+    test "refuses the command of a governed update that is limited to a tenant" do
+      domain = %{
+        name: "Orders",
+        source: %{
+          source_table: "orders",
+          primary_key: :id,
+          tenant_field: :tenant_id,
+          fields: [:id, :tenant_id, :status],
+          redact_fields: [],
+          columns: %{
+            id: %{type: :integer},
+            tenant_id: %{type: :integer},
+            status: %{type: :string}
+          },
+          associations: %{}
+        },
+        schemas: %{},
+        joins: %{},
+        writes: %{operations: %{update: %{enabled: true}}, fields: %{status: %{updatable: true}}}
+      }
+
+      assert {:ok, command, _context} =
+               domain
+               |> SelectoUpdato.new()
+               |> SelectoUpdato.update(%{status: "shipped"})
+               |> SelectoUpdato.filter({"id", 42})
+               |> SelectoUpdato.PortableCommand.compile(tenant_id: 7)
+
+      assert {:error, %Error{type: :ungoverned_write}} =
+               PG18.compile_write_with_diff(command, ["status"], server_major: 18)
+    end
+
     test "gates RETURNING OLD/NEW behind server_major >= 18" do
       cmd = %Command{
         operation: :update,
