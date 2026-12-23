@@ -3,6 +3,10 @@
 Unreleased
 ----------
 
+- A decimal given as text, such as `"12.3400"`, is stored as that number, and text that is no decimal is refused with `:invalid_value`. Before, both failed with `:execution_failed`.
+
+- Data rules work on a table with a `:time` column. Before, every update was refused with `:required_data_rule_pending`.
+
 - Breaking: a `DateTime` in another zone, assigned to a column declared `storage: :naive_utc`, is stored in UTC, and so are host-bound `created_at` and `modified_at` columns of that kind in a session outside UTC. Before, the local time was stored. Find such rows by writer and date, and repair them once with `UPDATE t SET col = (col AT TIME ZONE '<zone>') AT TIME ZONE 'UTC' WHERE ...`. See `docs/read_clocks.md` of selecto.
 
 - Writes accept times without an offset, read in the session's zone or as stored UTC, and dates and times for epoch columns. Both were refused.

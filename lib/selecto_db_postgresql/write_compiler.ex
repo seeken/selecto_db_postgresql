@@ -1,6 +1,7 @@
 defmodule SelectoDBPostgreSQL.WriteCompiler do
   @moduledoc false
 
+  alias Selecto.DecimalText
   alias Selecto.SQL.TypedParam
   alias Selecto.Write.{Command, Error, Preview}
 
@@ -547,25 +548,31 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
             end)
         end
 
-      case temporal_value(type, value) do
+      case typed_value(type, value) do
         {:ok, normalized} ->
           compile_value({:literal, normalized}, opts, offset)
 
         {:error, _} ->
-          {:error,
-           Error.new(:invalid_value, "invalid ISO temporal write value",
-             details: %{field: field_name, type: type}
-           )}
+          message =
+            if type in ["decimal", "numeric"],
+              do: "invalid decimal write value",
+              else: "invalid ISO temporal write value"
+
+          {:error, Error.new(:invalid_value, message, details: %{field: field_name, type: type})}
       end
     end
   end
 
-  defp temporal_value("date", value), do: Date.from_iso8601(value)
+  defp typed_value(type, value) when type in ["decimal", "numeric"] do
+    with :error <- DecimalText.parse(value, DecimalText.limits()), do: {:error, :invalid_decimal}
+  end
 
-  defp temporal_value(type, value) when type in ["naive_datetime", "naive_datetime_usec"],
+  defp typed_value("date", value), do: Date.from_iso8601(value)
+
+  defp typed_value(type, value) when type in ["naive_datetime", "naive_datetime_usec"],
     do: NaiveDateTime.from_iso8601(value)
 
-  defp temporal_value(type, value)
+  defp typed_value(type, value)
        when type in ["utc_datetime", "utc_datetime_usec", "datetime", "timestamptz"] do
     case DateTime.from_iso8601(value) do
       {:ok, datetime, _offset} -> {:ok, datetime}
@@ -573,10 +580,10 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
-  defp temporal_value(type, value) when type in ["time", "time_usec"],
+  defp typed_value(type, value) when type in ["time", "time_usec"],
     do: Time.from_iso8601(value)
 
-  defp temporal_value(_type, value), do: {:ok, value}
+  defp typed_value(_type, value), do: {:ok, value}
 
   # Asks once for all the values of a list.
   defp with_known_zone(opts, values) do

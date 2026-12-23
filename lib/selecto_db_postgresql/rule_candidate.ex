@@ -130,6 +130,9 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
   defp compatible?("uuid", "uuid"), do: true
   defp compatible?("date", "date"), do: true
 
+  defp compatible?(kind, declared) when kind in ["time", "time_usec"],
+    do: Regex.match?(~r/\Atime(?:\(\d\))? without time zone\z/, declared)
+
   defp compatible?(kind, declared) when kind in ["naive_datetime", "naive_datetime_usec"],
     do:
       String.starts_with?(declared, "timestamp") and

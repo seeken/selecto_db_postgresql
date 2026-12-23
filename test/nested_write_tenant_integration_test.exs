@@ -157,6 +157,41 @@ defmodule SelectoDBPostgreSQL.NestedWriteTenantIntegrationTest do
            ] = lines(db)
   end
 
+  test "checks of a collection count none of another tenant's children", %{db: db} do
+    create = %{"mode" => "delta", "create" => [%{"id" => 9, "site_id" => "S1", "note" => "new"}]}
+    delete = &%{"mode" => "delta", "delete" => Enum.map(&1, fn id -> %{"id" => id} end)}
+    count = &%{op: "collection.count", max: &1}
+    unique = %{op: "collection.unique_by", paths: [[:note]]}
+
+    # The tenant has lines 1 and 2, another one 3 and 4.
+    for {check, lines, allowed?} <- [
+          {%{write: %{max_items: 3}}, create, true},
+          {%{write: %{max_items: 2}}, create, false},
+          {%{write: %{min_items: 1}}, delete.([1]), true},
+          {%{write: %{min_items: 1}}, delete.([1, 2]), false},
+          {%{rules: [[count: [max: 3]]]}, create, true},
+          {%{rules: [[count: [max: 2]]]}, create, false},
+          {count.(3), create, true},
+          {count.(2), create, false},
+          {%{op: "collection.count", min: 1}, delete.([1, 2]), false},
+          {unique, delete.([2]), true}
+        ] do
+      sql(db, "TRUNCATE orders, lines")
+      sql(db, "INSERT INTO orders VALUES (1, 'acme', 'S1', 'old')")
+
+      sql(
+        db,
+        "INSERT INTO lines VALUES (1, 1, 'acme', 'S1', 'old'), (2, 1, 'acme', 'S2', 'old'), " <>
+          "(3, 1, 'beta', 'S2', 'old'), (4, 1, 'beta', 'S1', 'old')"
+      )
+
+      result = [] |> orders() |> checked(check) |> engine(db) |> write(lines)
+      assert {check, lines, match?({:ok, _}, result)} == {check, lines, allowed?}
+
+      unless allowed?, do: assert({check, line_ids(db)} == {check, [1, 2, 3, 4]})
+    end
+  end
+
   # The lines have no tenant of their own: theirs is that of their order.
   test "no write reaches the line of another tenant's order", %{db: db} do
     sql(db, "INSERT INTO orders VALUES (2, 'beta', 'S1', 'old')")
@@ -290,6 +325,27 @@ defmodule SelectoDBPostgreSQL.NestedWriteTenantIntegrationTest do
 
   defp limited(:require_tenant_filter, domain, db),
     do: {domain |> engine(db) |> Selecto.Tenant.require_tenant_filter(@site), []}
+
+  defp checked(domain, %{op: _} = test) do
+    Map.put(domain, :rules, %{
+      schema: "selecto.data_rules.v1",
+      definitions: %{lines: %{version: 1, test: test}},
+      normalizers: %{},
+      bindings: %{
+        lines: %{
+          subject: %{scope: :candidate, path: [:lines]},
+          operations: [:update],
+          rule: %{id: :lines, version: 1}
+        }
+      }
+    })
+  end
+
+  defp checked(domain, check) do
+    update_in(domain, [:writes, :relationships, :lines], fn lines ->
+      Map.merge(lines, check, fn :write, old, new -> Map.merge(old, new) end)
+    end)
+  end
 
   # The lines that a write naming one of them changes or deletes.
   defp reached(db, engine, change) do
