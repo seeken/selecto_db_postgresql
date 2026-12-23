@@ -3,6 +3,10 @@
 Unreleased
 ----------
 
+- Security: the stored row of a nested child is read and locked under the parent that the write names. Before, it was read by its own key, so a data rule could judge the child of another tenant's row, and the error told what it stored. Now it is that of a missing child, `:cardinality_mismatch`.
+
+- Security: a foreign key guard with `presence: :optional` refuses a key that names another tenant's row and takes one that names none, for rows that share the key of the row they refer to. Before, such a guard was unknown.
+
 - A decimal given as text, such as `"12.3400"`, is stored as that number, and text that is no decimal is refused with `:invalid_value`. Before, both failed with `:execution_failed`.
 
 - Data rules work on a table with a `:time` column. Before, every update was refused with `:required_data_rule_pending`.

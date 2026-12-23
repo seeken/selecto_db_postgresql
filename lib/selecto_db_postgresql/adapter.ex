@@ -2045,10 +2045,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
            ),
          fields = request.fields |> Enum.map(&to_string/1) |> Enum.uniq() |> Enum.sort(),
          selected = Enum.map_join(fields, ", ", &quote_identifier/1),
+         {:ok, owner} <- record_owner(connection, request, length(predicate.params), opts),
          query =
            "SELECT #{selected} FROM #{quote_relation(request.relation)} " <>
-             "WHERE #{predicate.text} FOR UPDATE",
-         {:ok, result} <- execute_candidate_query(connection, query, predicate.params, opts),
+             "WHERE (#{predicate.text})#{owner.text} FOR UPDATE",
+         {:ok, result} <-
+           execute_candidate_query(connection, query, predicate.params ++ owner.params, opts),
          {:ok, values, exists?} <- record_state_values(result, request) do
       protection = if request.operation in [:upsert, "upsert"], do: :serializable, else: :locked
 
@@ -2061,6 +2063,61 @@ defmodule SelectoDBPostgreSQL.Adapter do
     {:error,
      Error.new(:invalid_record_request, "expected a portable record-state request",
        details: %{actual: request}
+     )}
+  end
+
+  # A nested child is looked up under the parent that its graph names. By its own
+  # key alone, the child of a parent outside the write's limits would be locked,
+  # and a rule's refusal would tell what it stores.
+  defp record_owner(_connection, %RecordRequest{ownership: nil}, _offset, _opts),
+    do: {:ok, %{text: "", params: []}}
+
+  defp record_owner(
+         connection,
+         %RecordRequest{
+           ownership: %{
+             parent_command: %Command{operation: operation} = parent,
+             parent_key: parent_key,
+             child_key: child_key
+           }
+         } = request,
+         offset,
+         opts
+       )
+       when operation in [:update, :delete] do
+    with true <- candidate_identifier?(parent_key) and candidate_identifier?(child_key),
+         {:ok, predicate} <-
+           WriteCompiler.compile_predicate(
+             parent.predicate,
+             with_session_zone([context: request.context], connection)
+           ),
+         query =
+           "SELECT #{quote_identifier(parent_key)} FROM #{quote_relation(parent.relation)} " <>
+             "WHERE #{predicate.text} FOR UPDATE",
+         {:ok, result} <- execute_candidate_query(connection, query, predicate.params, opts),
+         {:ok, parent_id} <- exactly_one_owner(result) do
+      {:ok, %{text: " AND #{quote_identifier(child_key)} = $#{offset + 1}", params: [parent_id]}}
+    else
+      false -> unavailable_owner()
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp record_owner(_connection, %RecordRequest{}, _offset, _opts), do: unavailable_owner()
+
+  defp exactly_one_owner(%{rows: [[parent_id]]}), do: {:ok, parent_id}
+
+  defp exactly_one_owner(%{rows: rows}) do
+    {:error,
+     Error.new(:cardinality_mismatch, "candidate parent matched an unexpected number of rows",
+       details: %{expected: 1, actual: length(rows)}
+     )}
+  end
+
+  defp unavailable_owner do
+    {:error,
+     Error.new(:validation, "owned candidate anchor is unavailable",
+       details: %{code: :required_data_rule_pending}
      )}
   end
 
