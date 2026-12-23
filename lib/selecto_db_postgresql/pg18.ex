@@ -63,7 +63,8 @@ defmodule SelectoDBPostgreSQL.PG18 do
               ]
             end)
 
-          text = String.trim(stmt.text) <> " RETURNING " <> Enum.join(existing_ret ++ diff_ret, ", ")
+          text =
+            String.trim(stmt.text) <> " RETURNING " <> Enum.join(existing_ret ++ diff_ret, ", ")
 
           {:ok,
            %{

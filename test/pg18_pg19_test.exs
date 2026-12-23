@@ -14,11 +14,15 @@ defmodule SelectoDBPostgreSQL.PG18PG19Test do
         returning: ["id"]
       }
 
-      assert {:ok, res17} = PG18.compile_write_with_diff(cmd, ["status", "total_cents"], server_major: 17)
+      assert {:ok, res17} =
+               PG18.compile_write_with_diff(cmd, ["status", "total_cents"], server_major: 17)
+
       refute res17.used_old_new?
       refute res17.statement.text =~ "OLD."
 
-      assert {:ok, res18} = PG18.compile_write_with_diff(cmd, ["status", "total_cents"], server_major: 18)
+      assert {:ok, res18} =
+               PG18.compile_write_with_diff(cmd, ["status", "total_cents"], server_major: 18)
+
       assert res18.used_old_new?
       assert res18.statement.text =~ ~s(OLD."status" AS "__selecto_old_status")
       assert res18.statement.text =~ ~s(NEW."status" AS "__selecto_new_status")
@@ -56,7 +60,8 @@ defmodule SelectoDBPostgreSQL.PG18PG19Test do
                  no_throw: true
                )
 
-      assert sql == "WAIT FOR LSN '0/1757090' WITH (MODE 'standby_replay', TIMEOUT '500ms', NO_THROW)"
+      assert sql ==
+               "WAIT FOR LSN '0/1757090' WITH (MODE 'standby_replay', TIMEOUT '500ms', NO_THROW)"
 
       assert {:error, _} = PG18.wait_for_lsn_sql("0/1'; DROP TABLE orders;--", server_major: 19)
       assert {:error, _} = PG18.wait_for_lsn_sql("0/1757090", server_major: 19, mode: "bad")
