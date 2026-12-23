@@ -1,6 +1,9 @@
 defmodule Mix.Tasks.Selecto.Bench do
   use Mix.Task
 
+  # build_context/1 compiles this module when the task runs.
+  @compile {:no_warn_undefined, __MODULE__.BenchQueries}
+
   @shortdoc "Benchmark Selecto against Ecto SQL generation"
   @moduledoc """
   Benchmarks comparable PostgreSQL query-build and SQL-compilation paths for Selecto and Ecto.
@@ -364,9 +367,9 @@ defmodule Mix.Tasks.Selecto.Bench do
 
   defp joined_domain, do: simple_domain()
 
-  defp bench_user_module, do: Module.concat(__MODULE__, BenchUser)
-  defp bench_post_module, do: Module.concat(__MODULE__, BenchPost)
-  defp bench_queries_module, do: Module.concat(__MODULE__, BenchQueries)
+  defp bench_user_module, do: __MODULE__.BenchUser
+  defp bench_post_module, do: __MODULE__.BenchPost
+  defp bench_queries_module, do: __MODULE__.BenchQueries
 
   defp bench_user_definition do
     user = bench_user_module()
