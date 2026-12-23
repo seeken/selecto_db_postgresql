@@ -147,6 +147,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   alias Selecto.Write.Graph.Materializer
   alias Selecto.Write.RecordRequest
   alias Selecto.Write.RecordState
+  alias Selecto.Write.ReferenceGuards
   alias Selecto.Write.Result
   alias SelectoDBPostgreSQL.DeclaredSchema
   alias SelectoDBPostgreSQL.FunctionVerification
@@ -2624,7 +2625,66 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
+  @shared_key_lock "SELECT CAST(pg_catalog.pg_advisory_xact_lock(" <>
+                     "pg_catalog.hashtextextended($1, 0)) AS pg_catalog.text)"
+
   defp execute_write_command(connection, %Command{} = command, opts) do
+    key = ReferenceGuards.generated_key(command)
+
+    with :ok <- lock_shared_keys(connection, command, opts) do
+      if key,
+        do: execute_keyed_command(connection, command, key, opts),
+        else: execute_command(connection, command, opts)
+    end
+  end
+
+  # A key that the database makes is held to its guards once the row is written.
+  defp execute_keyed_command(connection, command, key, opts) do
+    with {:ok, result} <-
+           execute_command(connection, ReferenceGuards.returning_key(command, key), opts),
+         :ok <-
+           ReferenceGuards.check_keys(command, key, result.rows, &check_key(connection, &1, opts)) do
+      {:ok, %{result | rows: ReferenceGuards.returned_rows(result.rows, command, key)}}
+    end
+  end
+
+  defp check_key(connection, command, opts) do
+    with :ok <- lock_shared_keys(connection, command, opts),
+         {:ok, opts} <- write_options(connection, command, opts),
+         {:ok, statement} <- WriteCompiler.compile_key_check(command, opts),
+         {:ok, %{rows: [[allowed]]}} <-
+           execute_statement(connection, statement.text, statement.params, opts) do
+      {:ok, allowed == true}
+    else
+      {:error, %Error{}} = error ->
+        error
+
+      {:error, %WriteParameter.StaleStatement{} = stale} = error ->
+        if Keyword.get(opts, :selecto_retry_stale_write, false),
+          do: error,
+          else: {:error, write_error(:execution_failed, stale.error)}
+
+      {:error, reason} ->
+        {:error, write_error(:execution_failed, reason)}
+    end
+  end
+
+  # A row of the same key in the other table is no conflict to PostgreSQL, so two
+  # transactions would each pass the check that the other one's row fails. The lock is
+  # taken in a statement of its own: under READ COMMITTED, the one that checks then
+  # sees what its holder has committed.
+  defp lock_shared_keys(connection, command, opts) do
+    command
+    |> ReferenceGuards.lock_names(opts)
+    |> Enum.reduce_while(:ok, fn name, :ok ->
+      case execute_statement(connection, @shared_key_lock, ["selecto shared key " <> name], opts) do
+        {:ok, _result} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, write_error(:execution_failed, reason)}}
+      end
+    end)
+  end
+
+  defp execute_command(connection, %Command{} = command, opts) do
     declared = command.relation
 
     with {:ok, opts} <- write_options(connection, command, opts),
@@ -5157,6 +5217,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
       failure = Error.adapter_failure(type, :postgresql, reason, "PostgreSQL write failed")
 
       case Map.get(native, :pg_code) do
+        # Text that the server's encoding or a JSON value cannot hold.
+        code when code in ["22021", "22P05"] ->
+          Error.new(:invalid_value, "a value holds text that PostgreSQL cannot store",
+            details: %{adapter: :postgresql, sqlstate: code}
+          )
+
         code when is_binary(code) ->
           %{failure | details: Map.put(failure.details, :sqlstate, code)}
 

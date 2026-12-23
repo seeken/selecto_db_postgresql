@@ -27,6 +27,7 @@ defmodule Mix.Tasks.Selecto.Bench do
 
     * `--scenario` - `all` (default), `simple`, or `joined`
     * `--time` - benchmark time in seconds when Benchee is available (default: `5`)
+    * `--warmup` - warm-up time in seconds before each job with Benchee (default: `2`)
     * `--memory-time` - memory benchmark time in seconds with Benchee (default: `1`)
     * `--iterations` - fallback iteration count when Benchee is unavailable (default: `1000`)
     * `--validate` - enable Selecto domain validation during setup
@@ -42,6 +43,7 @@ defmodule Mix.Tasks.Selecto.Bench do
   alias Selecto.SQL.Params
 
   @default_time 5
+  @default_warmup 2
   @default_memory_time 1
   @default_iterations 1_000
 
@@ -54,6 +56,7 @@ defmodule Mix.Tasks.Selecto.Bench do
         strict: [
           scenario: :string,
           time: :integer,
+          warmup: :integer,
           memory_time: :integer,
           iterations: :integer,
           validate: :boolean
@@ -109,9 +112,12 @@ defmodule Mix.Tasks.Selecto.Bench do
 
     Kernel.apply(Benchee, :run, [
       jobs,
-      time: Keyword.get(opts, :time, @default_time),
-      memory_time: Keyword.get(opts, :memory_time, @default_memory_time),
-      print: [benchmarking: true, configuration: true, fast_warning: false]
+      [
+        time: Keyword.get(opts, :time, @default_time),
+        warmup: Keyword.get(opts, :warmup, @default_warmup),
+        memory_time: Keyword.get(opts, :memory_time, @default_memory_time),
+        print: [benchmarking: true, configuration: true, fast_warning: false]
+      ]
     ])
   end
 
@@ -177,14 +183,19 @@ defmodule Mix.Tasks.Selecto.Bench do
   end
 
   defp build_context(opts) do
-    conn = %{__struct__: Postgrex.Connection, pid: self(), parameters: %{}}
+    # Only a live process: nothing is sent to it, so the server's version is not asked.
+    conn = self()
+
+    options = [
+      adapter: SelectoDBPostgreSQL.Adapter,
+      rollup_sort_fix: false,
+      validate: Keyword.get(opts, :validate, false)
+    ]
+
     bench_queries = bench_queries_module()
 
-    simple_selecto =
-      Selecto.configure!(simple_domain(), conn, validate: Keyword.get(opts, :validate, false))
-
-    joined_selecto =
-      Selecto.configure!(joined_domain(), conn, validate: Keyword.get(opts, :validate, false))
+    simple_selecto = Selecto.configure!(simple_domain(), conn, options)
+    joined_selecto = Selecto.configure!(joined_domain(), conn, options)
 
     simple_selecto_query = simple_selecto_query(simple_selecto)
     joined_selecto_query = joined_selecto_query(joined_selecto)
@@ -419,7 +430,7 @@ defmodule Mix.Tasks.Selecto.Bench do
 
         def simple_query do
           from(u in unquote(user),
-            where: u.active == ^true and case_insensitive_like(u.name, ^"A%"),
+            where: u.active == ^true and ilike(u.name, ^"A%"),
             order_by: [asc: u.name],
             select: %{name: u.name, email: u.email}
           )

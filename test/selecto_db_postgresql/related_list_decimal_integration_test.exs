@@ -46,6 +46,27 @@ defmodule SelectoDBPostgreSQL.RelatedListDecimalIntegrationTest do
     end
   end
 
+  test "a list of one decimal field", %{db: db, parents: parents} do
+    query = fn config ->
+      parents
+      |> domain(:atom)
+      |> Selecto.configure!(db, adapter: Adapter)
+      |> Selecto.select(["id"])
+      |> Selecto.subselect([Map.merge(%{fields: [:price], target_schema: :lines}, config)])
+    end
+
+    assert {:ok, {[[1, lines]], _columns, _aliases}} =
+             Selecto.execute(query.(%{format: :json_agg, alias: "lines"}))
+
+    lines = if is_binary(lines), do: Jason.decode!(lines), else: lines
+    assert lines == ["12345678901234567.8900"]
+
+    assert {:ok, {[[1, lines]], _columns, _aliases}} =
+             Selecto.execute(query.(%{format: :array_agg, alias: "lines"}))
+
+    assert lines == [Decimal.new("12345678901234567.8900")]
+  end
+
   defp domain(parents, keys) do
     key = fn name -> if keys == :atom, do: name, else: Atom.to_string(name) end
     line_fields = [:id, :parent_id, :price]

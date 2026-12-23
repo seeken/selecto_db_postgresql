@@ -55,16 +55,18 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
     ratio: "x",
     ratio: true,
     note: 12,
+    note: <<255>>,
+    note: "a" <> <<0>>,
     doc: %{"a" => {1, 2}},
     doc: {1, 2},
+    doc: <<255>>,
+    doc: "a" <> <<0>>,
     sizes: ["x"],
     sizes: "x",
     sizes: 1,
-    tags: [1]
+    tags: [1],
+    tags: [<<255>>]
   ]
-
-  # A rule cannot be checked on a stored row with columns of these types.
-  @unruled [:ratio, :doc, :sizes, :tags]
 
   setup_all do
     schema = "selecto_typed_values_#{System.unique_integer([:positive])}"
@@ -216,9 +218,7 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
   defp rule(domain, field, op) do
     bound = if op == "number.gt", do: %{bound: "0"}, else: %{}
 
-    domain
-    |> without(@unruled)
-    |> Map.put(:rules, %{
+    Map.put(domain, :rules, %{
       schema: "selecto.data_rules.v1",
       definitions: %{valid: %{version: 1, test: Map.put(bound, :op, op)}},
       normalizers: %{},
@@ -230,13 +230,6 @@ defmodule SelectoDBPostgreSQL.TypedWriteValuesIntegrationTest do
         }
       }
     })
-  end
-
-  defp without(domain, fields) do
-    domain
-    |> update_in([:source, :fields], &(&1 -- fields))
-    |> update_in([:source, :columns], &Map.drop(&1, fields))
-    |> update_in([:writes, :fields], &Map.drop(&1, fields))
   end
 
   defp domain(change) do

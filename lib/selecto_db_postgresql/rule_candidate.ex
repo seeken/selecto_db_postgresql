@@ -37,9 +37,12 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
            Adapter.execute(connection, @columns_sql, [relation], opts),
          schema = Map.new(rows, fn [field | facts] -> {field, facts} end),
          {:ok, request} <- available_dependencies(request, schema),
+         {unread, request} = unread(request, &projectable?(request, schema, &1)),
          {:ok, fields, definitions} <- columns(request, schema),
          {:ok, projection} <- Mutation.select(request, schema) do
-      project_row(connection, request, fields, definitions, projection, schema, opts)
+      connection
+      |> project_row(request, fields, definitions, projection, schema, opts)
+      |> with_unread(unread)
     else
       _ -> pending()
     end
@@ -95,6 +98,48 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
       pending()
     end
   end
+
+  # A column that no rule reads is left as it is when the private row cannot hold
+  # it, such as one with a JSON value or an array.
+  defp unread(request, projectable?) do
+    case Map.get(request.context, :selecto_rule_candidate_dependencies, :all) do
+      :all ->
+        {%{}, request}
+
+      dependencies ->
+        read = MapSet.new(dependencies, &to_string/1)
+
+        {unread, values} =
+          Map.split_with(request.values, fn {field, _value} ->
+            not MapSet.member?(read, to_string(field)) and not projectable?.(to_string(field))
+          end)
+
+        {unread, %{request | values: values}}
+    end
+  end
+
+  defp with_unread({:ok, %RecordState{} = state}, unread) do
+    values = Map.new(unread, fn {field, value} -> {to_string(field), value} end)
+    {:ok, %{state | values: Map.merge(values, state.values)}}
+  end
+
+  defp with_unread(error, _unread), do: error
+
+  # A generated or unknown column is not one to leave out: it is refused below.
+  defp projectable?(request, schema, field) do
+    type = Enum.find_value(request.field_types, fn {k, v} -> to_string(k) == field && v end)
+
+    case Map.get(schema, field) do
+      [declared, _default, _identity, false, kind, _collation] ->
+        kind == "b" and scalar_type?(type) and compatible?(to_string(type), declared)
+
+      _ ->
+        true
+    end
+  end
+
+  # An array type is a tuple, or is not among the declared types at all.
+  defp scalar_type?(type), do: not is_nil(type) and (is_atom(type) or is_binary(type))
 
   defp columns(request, schema) do
     types = Map.new(request.field_types, fn {field, type} -> {to_string(field), type} end)

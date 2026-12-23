@@ -504,6 +504,59 @@ defmodule SelectoDBPostgreSQL.DirectWriteIntegrationTest do
     assert [[0]] = sql(c, "SELECT count(*) FROM dw_temporal")
   end
 
+  test "an unrelated required rule leaves float, JSON, array and enum columns alone", %{
+    connection: c,
+    runtime: runtime
+  } do
+    sql(c, "CREATE TYPE pg_temp.dw_mood AS ENUM ('calm','loud')")
+
+    sql(c, """
+    CREATE TEMP TABLE dw_wide(id integer PRIMARY KEY, a integer, ratio double precision,
+      small real, body jsonb, plain json, tags text[], mood pg_temp.dw_mood)
+    """)
+
+    {:ok, declared} =
+      domain("dw_wide", %{
+        "a" => "integer",
+        "ratio" => "float",
+        "small" => "float",
+        "body" => "jsonb",
+        "plain" => "json",
+        "tags" => {:array, :string},
+        "mood" => "string"
+      })
+      |> positive_rule()
+      |> DirectWrite.import_domain()
+
+    stored = "SELECT a, ratio, small, body, plain, tags, mood::text FROM dw_wide"
+
+    row = %{
+      "id" => 1,
+      "a" => 1,
+      "ratio" => 1.5,
+      "small" => 0.25,
+      "body" => %{"n" => 1},
+      "plain" => [1, 2],
+      "tags" => ["x"],
+      "mood" => "calm"
+    }
+
+    assert {:ok, _} = insert(declared, runtime, row)
+    assert {:ok, _} = update(declared, runtime, %{"a" => 2})
+    assert [[2, 1.5, 0.25, %{"n" => 1}, [1, 2], ["x"], "calm"]] = sql(c, stored)
+
+    assert {:ok, _} = update(declared, runtime, %{"body" => %{"n" => 2}, "ratio" => 2.5})
+
+    assert {:ok, _} = update(declared, runtime, %{"a" => Mutation.increment("a", 3)})
+    assert [[5, 2.5, 0.25, %{"n" => 2}, [1, 2], ["x"], "calm"]] = sql(c, stored)
+
+    assert {:error, %{details: %{code: :data_rule_failed}}} =
+             update(declared, runtime, %{"a" => -1, "tags" => ["y"]})
+
+    assert [[5, _, _, _, _, ["x"], _]] = sql(c, stored)
+    assert_no_scratch(c)
+  end
+
   test "UUID candidates support unrelated rules for submitted and protected prior values", %{
     connection: c,
     runtime: runtime

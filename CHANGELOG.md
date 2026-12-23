@@ -3,6 +3,14 @@
 Unreleased
 ----------
 
+- Fixed: `mix selecto.bench` runs. Before, it stopped at an Ecto function that does not exist, a missing adapter and a wrong call of Benchee. It takes `--warmup` as well.
+
+- Text that PostgreSQL cannot store, because it is not valid UTF-8 or has a NUL, is refused with `:invalid_value`. Before, the write failed with `:execution_failed`.
+
+- Data rules work on a table with a float, JSON, enum or array column that no rule reads. Before, every update, and every insert that gave such a column a value, was refused with `:required_data_rule_pending`. A rule that reads such a column is still refused.
+
+- Security, breaking: a primary key that the database makes is checked, in the same transaction, against the tables that share it. Before, a new profile could get the `id` of another tenant's user. It is refused with `:cardinality_mismatch`. A write of a shared primary key also takes an advisory lock on it, so that concurrent writes of the two rows see each other.
+
 - A value that its column cannot hold, such as `12` for a text column or `"x"` for an integer array, is refused with `:invalid_value`. Before, the write failed with `:execution_failed`. The statement was not run in either case.
 
 - Security: `SelectoDBPostgreSQL.PG18.compile_write_with_diff/3` refuses, with `:ungoverned_write`, a command that carries the checks of a governed write, such as `:post_image`, `:query_enforcement` or `:tenant_fields`, and an `:authorization` option. Before, it returned a statement without them. Its documentation says that it returns a statement and is no governed write.

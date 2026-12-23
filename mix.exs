@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
-  @selecto_ref "bbec6e153affdaeab5ac4558ceacac632de17587"
+  @selecto_ref "5903c9c97c73056336f85ccc50a35c03cf2a65c1"
   @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 

@@ -28,7 +28,8 @@ defmodule SelectoDBPostgreSQL.Mutation do
 
     with true <- is_map(source),
          {:ok, projections, params} <- values(request.values, opts),
-         {:ok, columns, source_params} <- source_columns(source, schema, opts, length(params)) do
+         {:ok, columns, source_params} <-
+           source_columns(read(source, request.values), schema, opts, length(params)) do
       {:ok,
        %{
          text:
@@ -40,6 +41,23 @@ defmodule SelectoDBPostgreSQL.Mutation do
     else
       _ -> invalid()
     end
+  end
+
+  @doc false
+  # The fields that the expressions of `values` read.
+  def read_fields(values), do: values |> Enum.flat_map(fn {_, v} -> reads(v) end) |> MapSet.new()
+
+  defp reads({:mutation, ast}), do: reads(ast)
+  defp reads({:field, field, _type}), do: [to_string(field)]
+
+  defp reads({kind, args, _type}) when kind != :literal and is_list(args),
+    do: Enum.flat_map(args, &reads/1)
+
+  defp reads(_value), do: []
+
+  defp read(source, values) do
+    fields = read_fields(values)
+    Map.filter(source, fn {field, _} -> MapSet.member?(fields, to_string(field)) end)
   end
 
   defp values(values, opts) do

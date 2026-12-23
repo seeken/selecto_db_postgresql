@@ -3,7 +3,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   alias Selecto.DecimalText
   alias Selecto.SQL.TypedParam
-  alias Selecto.Write.{Command, Error, Preview}
+  alias Selecto.Write.{Command, Error, Preview, ReferenceGuards}
 
   @spec preview(Command.t() | Selecto.Write.Batch.t(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
@@ -22,13 +22,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   @spec compile(Command.t(), keyword()) ::
           {:ok, %{text: String.t(), params: [term()]}} | {:error, Error.t()}
   def compile(%Command{} = command, opts) do
-    field_types = normalize_field_types(Map.get(command.metadata, :field_types, %{}))
-
-    opts =
-      opts
-      |> Keyword.put(:write_field_types, field_types)
-      |> Keyword.put(:tenant_fields, tenant_fields(command.metadata))
-      |> Keyword.put(:mutation_field_types, field_types)
+    opts = write_opts(command, opts)
 
     case command.operation do
       :insert ->
@@ -51,6 +45,25 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
            details: %{operation: operation}
          )}
     end
+  end
+
+  @doc false
+  # The statement that holds a generated key to its guards (ReferenceGuards.for_key/3).
+  def compile_key_check(%Command{} = command, opts) do
+    opts = write_opts(command, opts)
+
+    with {:ok, assignments} <- compile_assignments(command.assignments, opts),
+         {:ok, guards} <- compile_foreign_key_guards(command.metadata, assignments, 0),
+         do: {:ok, %{text: "SELECT (#{guards.text})", params: guards.params}}
+  end
+
+  defp write_opts(command, opts) do
+    field_types = normalize_field_types(Map.get(command.metadata, :field_types, %{}))
+
+    opts
+    |> Keyword.put(:write_field_types, field_types)
+    |> Keyword.put(:tenant_fields, tenant_fields(command.metadata))
+    |> Keyword.put(:mutation_field_types, field_types)
   end
 
   defp normalize_field_types(field_types) when map_size(field_types) == 0, do: %{}
@@ -234,7 +247,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   # the outer write target.
   defp compile_foreign_key_guards(metadata, assignments, offset) do
     metadata
-    |> Map.get(:foreign_key_guards, [])
+    |> ReferenceGuards.before()
     |> Enum.reduce_while({:ok, [], [], offset}, fn guard, {:ok, texts, params, next_offset} ->
       with %{field: field, relation: relation, target_field: target_field} <- guard,
            %{params: [value]} <-
@@ -567,6 +580,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   end
 
   @text_free ~w(integer bigint float boolean)
+  @texts ~w(string text)
 
   defp compile_text_value(field, value, opts, offset) do
     types = Keyword.get(opts, :write_field_types, %{})
@@ -586,6 +600,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
           message =
             cond do
               type in ["decimal", "numeric"] -> "invalid decimal write value"
+              type in @texts -> "the value is not valid text"
               type in @text_free -> "the value is not one of the column's type"
               true -> "invalid ISO temporal write value"
             end
@@ -632,6 +647,15 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   defp typed_value(type, value) when type in ["time", "time_usec"],
     do: Time.from_iso8601(value)
+
+  # The server stores neither bytes that are not UTF-8 nor a NUL.
+  defp typed_value(type, value) when type in @texts do
+    text? = String.valid?(value) and :binary.match(value, <<0>>) == :nomatch
+
+    # 16 bytes can be the value of a uuid column that the domain declares as text. The
+    # server refuses them for a column of text.
+    if text? or byte_size(value) == 16, do: {:ok, value}, else: {:error, :invalid_text}
+  end
 
   defp typed_value(_type, value), do: {:ok, value}
 

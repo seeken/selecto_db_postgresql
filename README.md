@@ -464,7 +464,9 @@ sources with their physical types, typmods and collations, then evaluate and
 assign expressions in one temporary projection rolled back to a savepoint.
 ISO date and timestamp inputs use the ordinary write parameter conversion.
 UUID candidates expose canonical text to rules; UUID null, field-reference and
-coalesce expressions convert consistently between native storage and text. Required rules depending on unknown defaults, identities or generated
+coalesce expressions convert consistently between native storage and text.
+Columns that no rule reads may have any type; a rule that reads a float, JSON,
+enum or array column fails closed. Required rules depending on unknown defaults, identities or generated
 values fail closed before business DML. These capabilities do not provide a
 protected upsert-rule strategy.
 
