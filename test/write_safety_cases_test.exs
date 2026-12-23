@@ -3,13 +3,16 @@ Code.require_file("test/support/write_safety_cases.exs", Mix.Project.deps_paths(
 defmodule SelectoDBPostgreSQL.WriteSafetyCasesTest do
   # The shared write-safety cases, on PostgreSQL.
   use ExUnit.Case, async: false
+
+  # Before the cases, which define the tests that it marks.
+  @moduletag :postgres
   use SelectoTest.WriteSafetyCases, databases: ["postgresql"]
 
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
 
-  @moduletag :postgres
-  @role "selecto_write_safety_role"
+  # Roles belong to the server, so each run has its own.
+  @role "selecto_write_safety_role_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
 
   setup_all do
     {:ok, connection} =
@@ -31,7 +34,7 @@ defmodule SelectoDBPostgreSQL.WriteSafetyCasesTest do
 
     # The role that a database context takes.
     for statement <- [
-          "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='#{@role}') THEN CREATE ROLE #{@role}; END IF; END $$",
+          "CREATE ROLE #{@role}",
           "GRANT USAGE ON SCHEMA write_safety TO #{@role}",
           "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA write_safety TO #{@role}"
         ],
@@ -39,7 +42,9 @@ defmodule SelectoDBPostgreSQL.WriteSafetyCasesTest do
 
     on_exit(fn ->
       {:ok, admin} = Adapter.connect(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
-      {:ok, _} = Adapter.execute(admin, "DROP SCHEMA write_safety CASCADE", [], [])
+
+      for statement <- ["DROP SCHEMA write_safety CASCADE", "DROP ROLE IF EXISTS #{@role}"],
+          do: {:ok, _} = Adapter.execute(admin, statement, [], [])
     end)
 
     %{db: db}

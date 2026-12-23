@@ -147,6 +147,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   alias Selecto.Write.Graph.Materializer
   alias Selecto.Write.RecordRequest
   alias Selecto.Write.RecordState
+  alias Selecto.Write.ReferenceConditions
   alias Selecto.Write.ReferenceGuards
   alias Selecto.Write.Result
   alias SelectoDBPostgreSQL.DeclaredSchema
@@ -1679,6 +1680,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       graph_domain_inference: true,
       native_rule_candidates: true,
       mutation_expressions: true,
+      reference_conditions: true,
       native_constraint_mapping: true,
       returning: true,
       generated_keys: :returning,
@@ -2521,26 +2523,51 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp execute_graph_node(connection, node, server_major, opts) do
     with {:ok, opts} <- graph_identity_options(connection, node, opts) do
       if GraphCompiler.merge_eligible?(node, server_major) do
-        with {:ok, statement} <- GraphCompiler.compile_merge(node, opts),
-             {:ok, query_result} <-
-               execute_statement(connection, statement.text, statement.params, opts),
-             {:ok, {results, affected_rows}} <- GraphCompiler.merge_results(node, query_result) do
-          {:ok, results, affected_rows, :merge}
-        else
-          {:error, %WriteParameter.StaleStatement{} = stale} ->
-            if Keyword.get(opts, :selecto_retry_stale_write, false),
-              do: {:error, stale},
-              else: {:error, write_error(:execution_failed, stale.error)}
+        node
+        |> GraphCompiler.merge_parts()
+        |> Enum.reduce_while({:ok, %{}, 0, :merge}, fn part, {:ok, results, affected, :merge} ->
+          case execute_merge_part(connection, part, opts) do
+            {:ok, added, count} ->
+              {:cont, {:ok, Map.merge(results, added), affected + count, :merge}}
 
-          {:error, %Error{} = error} ->
-            {:error, error}
-
-          {:error, reason} ->
-            {:error, write_error(:execution_failed, reason)}
-        end
+            {:error, _} = error ->
+              {:halt, error}
+          end
+        end)
       else
         execute_graph_node_fallback(connection, node, GraphCompiler.fallback_options(node, opts))
       end
+    end
+  end
+
+  # Only stored rows to delete: none of the submitted ones is left for a MERGE.
+  defp execute_merge_part(connection, %{rows: []} = node, opts) do
+    opts = GraphCompiler.fallback_options(node, opts)
+
+    with {:ok, results, affected_rows, _strategy} <-
+           execute_graph_node_fallback(connection, node, opts),
+         do: {:ok, results, affected_rows}
+  end
+
+  defp execute_merge_part(connection, node, opts) do
+    with {:ok, statement} <- GraphCompiler.compile_merge(node, opts),
+         {:ok, lock} <- GraphCompiler.compile_lock(node, opts),
+         :ok <- lock_rows(connection, lock, opts),
+         {:ok, query_result} <-
+           execute_statement(connection, statement.text, statement.params, opts),
+         {:ok, {results, affected_rows}} <- GraphCompiler.merge_results(node, query_result) do
+      {:ok, results, affected_rows}
+    else
+      {:error, %WriteParameter.StaleStatement{} = stale} ->
+        if Keyword.get(opts, :selecto_retry_stale_write, false),
+          do: {:error, stale},
+          else: {:error, write_error(:execution_failed, stale.error)}
+
+      {:error, %Error{} = error} ->
+        {:error, error}
+
+      {:error, reason} ->
+        {:error, write_error(:execution_failed, reason)}
     end
   end
 
@@ -2690,6 +2717,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
     with {:ok, opts} <- write_options(connection, command, opts),
          :ok <- verify_native_constraints(connection, command, declared, opts),
          {:ok, statement} <- WriteCompiler.compile(command, opts),
+         {:ok, lock} <- WriteCompiler.compile_lock(command, opts),
+         :ok <- lock_rows(connection, lock, opts),
          {:ok, query_result} <- execute_guarded_statement(connection, command, statement, opts),
          {:ok, affected_rows} <- enforce_cardinality(command, query_result) do
       reference_only? = Map.get(command.metadata, :reference_only) == true
@@ -2717,6 +2746,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
       {:error, reason} ->
         {:error, write_error(:execution_failed, reason, command)}
     end
+  end
+
+  defp lock_rows(_connection, nil, _opts), do: :ok
+
+  defp lock_rows(connection, lock, opts) do
+    with {:ok, _result} <- execute_statement(connection, lock.text, lock.params, opts), do: :ok
   end
 
   # ParameterStatus is updated by Postgrex after SET, RESET, transaction
@@ -2839,7 +2874,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp execute_guarded_statement(connection, command, statement, opts) do
     case PostImage.prepare(command) do
       {:plain, _command} ->
-        execute_statement(connection, statement.text, statement.params, opts)
+        execute_checked_statement(connection, command, statement, opts)
 
       {:post_image, command} ->
         with {:ok, checked} <-
@@ -2849,10 +2884,21 @@ defmodule SelectoDBPostgreSQL.Adapter do
                  &WriteCompiler.compile_predicate(&1, opts, &2),
                  opts
                ),
-             {:ok, result} <- execute_statement(connection, checked.text, checked.params, opts) do
+             {:ok, result} <- execute_checked_statement(connection, command, checked, opts) do
           PostImage.verify(result)
         end
     end
+  end
+
+  # The same RETURNING says whether a row meets the conditions of its reference.
+  defp execute_checked_statement(connection, command, statement, opts) do
+    ReferenceConditions.run(
+      statement,
+      command,
+      __MODULE__,
+      &WriteCompiler.guard_tenant/3,
+      &execute_statement(connection, &1.text, &1.params, opts)
+    )
   end
 
   defp with_write_transaction(connection, opts, fun) do

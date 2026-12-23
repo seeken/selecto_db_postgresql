@@ -5,7 +5,8 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
   alias SelectoDBPostgreSQL.{Adapter, WireTrace}
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
   @moduletag :postgres
-  @role "selecto_test_context_user"
+  # Roles belong to the server, so each run has its own.
+  @role "selecto_test_context_user_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
   @context [role: @role, settings: %{"app.tenant_id" => "7"}]
 
   defmodule ContextRepo do
@@ -15,10 +16,20 @@ defmodule SelectoDBPostgreSQL.DBContextIntegrationTest do
   setup do
     {:ok, pool} = Postgrex.start_link(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
     Process.unlink(pool)
-    on_exit(fn -> if Process.alive?(pool), do: GenServer.stop(pool) end)
+
+    on_exit(fn ->
+      if Process.alive?(pool), do: GenServer.stop(pool)
+      {:ok, admin} = Postgrex.start_link(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
+
+      for sql <- [
+            "DROP TABLE IF EXISTS selecto_test_context_items",
+            "DROP ROLE IF EXISTS #{@role}"
+          ],
+          do: Postgrex.query!(admin, sql, [])
+    end)
 
     for sql <- [
-          "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='#{@role}') THEN CREATE ROLE #{@role}; END IF; END $$",
+          "CREATE ROLE #{@role}",
           "DROP TABLE IF EXISTS selecto_test_context_items",
           "CREATE TABLE selecto_test_context_items (id integer PRIMARY KEY, tenant_id integer, name text)",
           "INSERT INTO selecto_test_context_items VALUES (1,7,'a'),(2,7,'b'),(3,8,'c')",

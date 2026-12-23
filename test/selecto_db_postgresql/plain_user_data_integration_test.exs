@@ -10,13 +10,30 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
   @moduletag :postgres
 
+  setup_all do
+    {:ok, admin} = Adapter.connect(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
+    installed = "SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'citext')"
+    {:ok, %{rows: [[installed?]]}} = Adapter.execute(admin, installed, [], [])
+
+    unless installed? do
+      {:ok, _} = Adapter.execute(admin, "CREATE EXTENSION citext", [], [])
+
+      on_exit(fn ->
+        {:ok, admin} = Adapter.connect(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
+        # The last test's session may still be dropping its temporary tables.
+        {:ok, _} = Adapter.execute(admin, "DROP EXTENSION citext CASCADE", [], [])
+      end)
+    end
+
+    :ok
+  end
+
   setup do
     {:ok, connection} = Adapter.connect(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
     Process.unlink(connection)
     on_exit(fn -> if Process.alive?(connection), do: GenServer.stop(connection) end)
 
     for sql <- [
-          "CREATE EXTENSION IF NOT EXISTS citext",
           "CREATE TEMP TABLE plain_parents (code citext PRIMARY KEY, tenant citext, note text)",
           "CREATE TEMP TABLE plain_children (id integer PRIMARY KEY, parent_code citext REFERENCES plain_parents(code))",
           "INSERT INTO plain_parents VALUES ('Parent', 'Tenant', 'before')"

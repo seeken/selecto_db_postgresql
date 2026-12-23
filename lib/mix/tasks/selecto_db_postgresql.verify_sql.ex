@@ -11,7 +11,7 @@ defmodule Mix.Tasks.SelectoDbPostgresql.VerifySql do
       mix selecto_db_postgresql.verify_sql --output tmp/postgresql-semantics.json
 
   Connection settings use `SELECTO_POSTGRES_TEST_URL` or the existing
-  `SELECTO_POSTGRES_TEST_*`/libpq environment variables.
+  `SELECTO_POSTGRES_TEST_*`/libpq environment variables. There is no default server.
   """
 
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions

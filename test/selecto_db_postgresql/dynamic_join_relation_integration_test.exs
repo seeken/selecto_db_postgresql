@@ -403,6 +403,11 @@ defmodule SelectoDBPostgreSQL.DynamicJoinRelationIntegrationTest do
         ],
         do: {:ok, _} = Adapter.execute(ctx.connection, sql, [], [])
 
+    on_exit(fn ->
+      {:ok, admin} = Adapter.connect(Keyword.put(ConnectionOptions.options(), :pool_size, 1))
+      {:ok, _} = Adapter.execute(admin, "DROP TABLE public.#{shadow}", [], [])
+    end)
+
     spec =
       CTE.create_cte(
         shadow,

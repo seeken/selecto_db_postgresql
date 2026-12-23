@@ -5,6 +5,10 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptions do
   @default_port 5432
   @ssl_modes ["require", "verify-ca", "verify-full"]
 
+  @doc """
+  The server that the environment names, by its URL or by its host and port. There is no
+  default: without a name this raises, so that nothing reaches a server that nobody meant.
+  """
   @spec options() :: keyword()
   def options do
     case System.get_env(@url_env) do
@@ -42,7 +46,8 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptions do
   def from_url!(_url), do: invalid_url!()
 
   defp environment_options do
-    hostname = env("SELECTO_POSTGRES_TEST_HOST", "PGHOST", "localhost")
+    hostname = env("SELECTO_POSTGRES_TEST_HOST", "PGHOST") || unnamed!()
+    port = env("SELECTO_POSTGRES_TEST_PORT", "PGPORT") || unnamed!()
     username = env("SELECTO_POSTGRES_TEST_USER", "PGUSER", "postgres")
     password = env("SELECTO_POSTGRES_TEST_PASSWORD", "PGPASSWORD", "postgres")
     database = env("SELECTO_POSTGRES_TEST_DATABASE", "PGDATABASE", "postgres")
@@ -53,7 +58,7 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptions do
 
     [
       hostname: hostname,
-      port: port_from_environment!(),
+      port: port!(port),
       username: username,
       password: password,
       database: database
@@ -137,9 +142,7 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptions do
   defp valid_percent_encoding?(<<"%", _rest::binary>>), do: false
   defp valid_percent_encoding?(<<_byte, rest::binary>>), do: valid_percent_encoding?(rest)
 
-  defp port_from_environment! do
-    value = env("SELECTO_POSTGRES_TEST_PORT", "PGPORT", Integer.to_string(@default_port))
-
+  defp port!(value) do
     case Integer.parse(value) do
       {port, ""} when port in 1..65_535 -> port
       _ -> raise ArgumentError, "PostgreSQL test port must be an integer from 1 to 65535"
@@ -148,8 +151,14 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptions do
 
   defp non_empty?(value), do: is_binary(value) and value != ""
 
-  defp env(primary, fallback, default),
+  defp env(primary, fallback, default \\ nil),
     do: System.get_env(primary) || System.get_env(fallback) || default
+
+  defp unnamed! do
+    raise ArgumentError,
+          "no PostgreSQL server is named: set #{@url_env}, or SELECTO_POSTGRES_TEST_HOST and " <>
+            "SELECTO_POSTGRES_TEST_PORT (or PGHOST and PGPORT)"
+  end
 
   defp invalid_url! do
     raise ArgumentError,

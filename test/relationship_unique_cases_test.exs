@@ -6,12 +6,13 @@ Code.require_file(
 defmodule SelectoDBPostgreSQL.RelationshipUniqueCasesTest do
   # `unique_by` on a relationship, on PostgreSQL.
   use ExUnit.Case, async: false
+
+  # Before the cases, which define the tests that it marks.
+  @moduletag :postgres
   use SelectoTest.RelationshipUniqueCases
 
   alias SelectoDBPostgreSQL.Adapter
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
-
-  @moduletag :postgres
 
   setup_all do
     schema = "selecto_relationship_unique_#{System.unique_integer([:positive])}"

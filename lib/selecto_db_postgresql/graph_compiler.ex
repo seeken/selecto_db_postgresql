@@ -1,13 +1,23 @@
 defmodule SelectoDBPostgreSQL.GraphCompiler do
   @moduledoc false
 
-  alias Selecto.Write.{Command, Error, Graph, Preview, Result}
+  alias Selecto.Write.{
+    Command,
+    Error,
+    Graph,
+    Preview,
+    ReferenceConditions,
+    ReferenceGuards,
+    Result
+  }
+
   alias Selecto.Write.Graph.{Materializer, Node, Row}
   alias SelectoDBPostgreSQL.WriteCompiler
 
   @row_id_column "__selecto_row_id"
   @existing_column "__selecto_existing"
   @action_column "__selecto_action"
+  @reference_column "__selecto_reference"
 
   @spec preview(Graph.t(), pos_integer(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
@@ -50,10 +60,30 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
   def merge_eligible?(%Node{strategy: :sync, rows: rows} = node, server_major)
       when server_major >= 17 and rows != [] do
     Enum.all?(rows, &merge_row_eligible?(&1, node)) and uniform_assignments?(rows) and
-      merge_types_available?(node)
+      merge_types_available?(node) and
+      rows |> commands_by_operation() |> Enum.all?(&ReferenceConditions.together?(elem(&1, 1)))
   end
 
   def merge_eligible?(_node, _server_major), do: false
+
+  @doc false
+  # The parts of an eligible node, each written by a statement of its own. A MERGE
+  # inserts in the order of the planner's join, and new rows take the keys that the
+  # database makes in that order, so several of them get a MERGE whose join keeps
+  # theirs. It is the last, since the one before deletes the rows that are missing.
+  def merge_parts(%Node{rows: rows} = node) do
+    case Enum.split_with(rows, &match?(%Row{command: %{operation: :insert}}, &1)) do
+      {[_, _ | _] = inserts, others} ->
+        added = %{node | rows: inserts, delete_missing?: false}
+
+        if others != [] or node.delete_missing?,
+          do: [%{node | rows: others}, added],
+          else: [added]
+
+      _one_or_none ->
+        [node]
+    end
+  end
 
   @doc false
   def needs_identity_catalog?(node) do
@@ -112,7 +142,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
              length(source.params)
            ),
          {:ok, returning_fields} <- returning_fields(node.rows) do
-      on =
+      on = fn table ->
         Enum.map_join(identity_fields, " AND ", fn field ->
           source = "source.#{quote_identifier(field)}"
 
@@ -129,14 +159,23 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
                 source
             end
 
-          "target.#{quote_identifier(field)} = #{source}"
+          "#{table}.#{quote_identifier(field)} = #{source}"
         end)
+      end
+
+      {join, new?} = join(node, insert_rows, insert_fields, on)
 
       clauses =
         []
         |> add_update_clause(update_rows, update_fields, ownership.text)
-        |> add_insert_clause(insert_rows, insert_fields)
+        |> add_insert_clause(insert_rows, insert_fields, new?)
         |> add_delete_clause(node.delete_missing?, ownership.text)
+
+      ownership_params =
+        if update_rows != [] or node.delete_missing?, do: ownership.params, else: []
+
+      {reference, reference_params} =
+        reference_check(node.rows, length(source.params) + length(ownership_params))
 
       returning =
         [
@@ -145,7 +184,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
         ] ++
           Enum.map(returning_fields, fn field ->
             "target.#{quote_identifier(field)} AS #{quote_identifier(field)}"
-          end)
+          end) ++ reference
 
       columns = [@row_id_column, @existing_column | source_fields]
 
@@ -154,10 +193,8 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
          text:
            "MERGE INTO #{quote_relation(node.relation)} AS target " <>
              "USING (VALUES #{source.text}) AS source (#{Enum.map_join(columns, ", ", &quote_identifier/1)}) " <>
-             "ON #{on} #{Enum.join(clauses, " ")} RETURNING #{Enum.join(returning, ", ")}",
-         params:
-           source.params ++
-             if(update_rows != [] or node.delete_missing?, do: ownership.params, else: []),
+             "ON #{join} #{Enum.join(clauses, " ")} RETURNING #{Enum.join(returning, ", ")}",
+         params: source.params ++ ownership_params ++ reference_params,
          metadata: %{
            strategy: :merge,
            node_id: node.id,
@@ -170,6 +207,19 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
     end
   end
 
+  # Several new rows alone join no stored one: such a join keeps the order of the source.
+  # A row with an identity is then new if no stored row has it.
+  defp join(%Node{rows: rows, delete_missing?: false} = node, [_, _ | _] = rows, fields, on) do
+    if Enum.all?(node.identity_fields, &(to_string(&1) in fields)) do
+      {"FALSE",
+       " AND NOT EXISTS (SELECT 1 FROM #{quote_relation(node.relation)} AS stored WHERE #{on.("stored")})"}
+    else
+      {"FALSE", ""}
+    end
+  end
+
+  defp join(_node, _insert_rows, _fields, on), do: {on.("target"), ""}
+
   @spec merge_results(Node.t(), map()) ::
           {:ok, {map(), non_neg_integer()}} | {:error, Error.t()}
   def merge_results(%Node{} = node, %{rows: rows, columns: columns} = query_result) do
@@ -181,7 +231,10 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
     returned_ids = Enum.map(source_rows, &to_string(fetch_value(&1, @row_id_column)))
     expected_ids = Enum.map(node.rows, & &1.id)
 
-    if Enum.sort(returned_ids) == Enum.sort(expected_ids) do
+    applied? = Enum.sort(returned_ids) == Enum.sort(expected_ids)
+    fits? = Enum.all?(source_rows, &(Map.get(&1, @reference_column, true) == true))
+
+    if applied? and fits? do
       results =
         Map.new(node.rows, fn row ->
           returned =
@@ -191,7 +244,7 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
 
           data =
             returned
-            |> Map.drop([@row_id_column, @action_column])
+            |> Map.drop([@row_id_column, @action_column, @reference_column])
 
           {row.id,
            %Result{
@@ -205,24 +258,54 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
       affected = Map.get(query_result, :num_rows, length(mapped_rows))
       {:ok, {results, affected}}
     else
-      {:error,
-       Error.new(:cardinality_mismatch, "MERGE did not apply every submitted graph row",
-         details: %{expected_row_ids: expected_ids, actual_row_ids: returned_ids, node: node.id}
-       )}
+      if applied?,
+        do: ReferenceGuards.refused(),
+        else: unapplied(node, expected_ids, returned_ids)
     end
+  end
+
+  defp unapplied(node, expected_ids, returned_ids) do
+    {:error,
+     Error.new(:cardinality_mismatch, "MERGE did not apply every submitted graph row",
+       details: %{expected_row_ids: expected_ids, actual_row_ids: returned_ids, node: node.id}
+     )}
+  end
+
+  @doc false
+  # Locks the stored rows of a node before its MERGE, or nil when nothing needs that
+  # (`SelectoDBPostgreSQL.WriteCompiler.compile_lock/2`).
+  def compile_lock(%Node{rows: rows} = node, opts) do
+    updates = for %{command: %{operation: :update} = command} <- rows, do: command
+
+    if Enum.any?(updates, &ReferenceConditions.waits?/1),
+      do: WriteCompiler.compile_lock(%{hd(updates) | predicate: node.sync_predicate}, opts),
+      else: {:ok, nil}
   end
 
   defp preview_node(node, server_major, results, opts) do
     if merge_eligible?(node, server_major) do
-      with {:ok, statement} <- compile_merge(node, opts) do
-        {:ok, [statement], true}
-      end
+      node
+      |> merge_parts()
+      |> Enum.reduce_while({:ok, [], true}, fn part, {:ok, statements, true} ->
+        case preview_part(part, results, opts) do
+          {:ok, added} -> {:cont, {:ok, statements ++ added, true}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
     else
-      with {:ok, commands} <- fallback_commands(node, results),
-           {:ok, statements} <- compile_commands(commands, fallback_options(node, opts)) do
-        {:ok, statements, false}
-      end
+      with {:ok, statements} <- preview_rows(node, results, opts), do: {:ok, statements, false}
     end
+  end
+
+  defp preview_part(%Node{rows: []} = node, results, opts), do: preview_rows(node, results, opts)
+
+  defp preview_part(node, _results, opts) do
+    with {:ok, statement} <- compile_merge(node, opts), do: {:ok, [statement]}
+  end
+
+  defp preview_rows(node, results, opts) do
+    with {:ok, commands} <- fallback_commands(node, results),
+         do: compile_commands(commands, fallback_options(node, opts))
   end
 
   defp fallback_commands(%Node{strategy: :ordered} = node, _results),
@@ -252,8 +335,8 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
   defp merge_row_eligible?(%Row{command: %Command{} = command} = row, node) do
     no_guards? = Map.get(command.metadata, :foreign_key_guards, []) == []
 
-    # A row with a post-image re-read or a bound-scope contract runs through
-    # the ordered fallback, which applies both; MERGE applies neither.
+    # A row with a post-image re-read or a bound-scope contract runs through the ordered
+    # fallback, which applies them; MERGE applies none.
     unbound? =
       not Map.has_key?(command.metadata, :post_image) and
         Map.get(command.metadata, :bound_scope) != true
@@ -281,13 +364,50 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
     actual == expected
   end
 
+  defp commands_by_operation(rows),
+    do: rows |> Enum.map(& &1.command) |> Enum.group_by(& &1.operation)
+
+  # Whether each written row meets the conditions of its reference: one column for all
+  # rows, whose check depends on whether the row is updated or inserted.
+  defp reference_check(rows, offset) do
+    commands = commands_by_operation(rows)
+
+    {checks, {params, _offset}} =
+      Enum.map_reduce([:update, :insert], {[], offset}, fn operation, {params, offset} ->
+        with [command | _] <- Map.get(commands, operation, []),
+             {text, added} <-
+               ReferenceConditions.row(
+                 command,
+                 SelectoDBPostgreSQL.Adapter,
+                 &WriteCompiler.guard_tenant/3,
+                 offset: offset,
+                 as: "target"
+               ) do
+          {text, {params ++ added, offset + length(added)}}
+        else
+          _no_check -> {nil, {params, offset}}
+        end
+      end)
+
+    case checks do
+      [nil, nil] ->
+        {[], []}
+
+      [update, insert] ->
+        {[
+           "CASE WHEN source.#{quote_identifier(@existing_column)} THEN #{update || "TRUE"} " <>
+             "ELSE #{insert || "TRUE"} END AS #{quote_identifier(@reference_column)}"
+         ], params}
+    end
+  end
+
   defp uniform_assignments?(rows) do
     rows
-    |> Enum.group_by(& &1.command.operation)
-    |> Enum.all?(fn {_operation, operation_rows} ->
-      operation_rows
-      |> Enum.map(fn row ->
-        Enum.map(row.command.assignments, &to_string(&1.field)) |> Enum.sort()
+    |> commands_by_operation()
+    |> Enum.all?(fn {_operation, commands} ->
+      commands
+      |> Enum.map(fn command ->
+        Enum.map(command.assignments, &to_string(&1.field)) |> Enum.sort()
       end)
       |> Enum.uniq()
       |> length() == 1
@@ -303,7 +423,18 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
     end)
   end
 
-  defp canonical_predicates(predicates), do: predicates |> Enum.map(&inspect/1) |> Enum.sort()
+  # A name may be an atom or text; a value stays what it is.
+  defp canonical_predicates(predicates),
+    do: predicates |> Enum.map(&inspect(field_names(&1))) |> Enum.sort()
+
+  defp field_names({:field, field}) when is_atom(field), do: {:field, Atom.to_string(field)}
+  defp field_names({:literal, _value} = literal), do: literal
+
+  defp field_names(predicate) when is_tuple(predicate),
+    do: predicate |> Tuple.to_list() |> Enum.map(&field_names/1) |> List.to_tuple()
+
+  defp field_names(predicate), do: predicate
+
   defp flatten_and({:and, predicates}), do: Enum.flat_map(predicates, &flatten_and/1)
   defp flatten_and(nil), do: []
   defp flatten_and(predicate), do: [predicate]
@@ -409,15 +540,15 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
       ]
   end
 
-  defp add_insert_clause(clauses, [], _fields), do: clauses
+  defp add_insert_clause(clauses, [], _fields, _new?), do: clauses
 
-  defp add_insert_clause(clauses, _rows, fields) do
+  defp add_insert_clause(clauses, _rows, fields, new?) do
     columns = Enum.map_join(fields, ", ", &quote_identifier/1)
     values = Enum.map_join(fields, ", ", &("source." <> quote_identifier(&1)))
 
     clauses ++
       [
-        "WHEN NOT MATCHED AND source.#{quote_identifier(@existing_column)} = FALSE " <>
+        "WHEN NOT MATCHED AND source.#{quote_identifier(@existing_column)} = FALSE#{new?} " <>
           "THEN INSERT (#{columns}) VALUES (#{values})"
       ]
   end

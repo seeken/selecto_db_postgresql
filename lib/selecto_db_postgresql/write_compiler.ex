@@ -3,7 +3,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   alias Selecto.DecimalText
   alias Selecto.SQL.TypedParam
-  alias Selecto.Write.{Command, Error, Preview, ReferenceGuards}
+  alias Selecto.Write.{Command, Error, Members, Preview, ReferenceConditions, ReferenceGuards}
 
   @spec preview(Command.t() | Selecto.Write.Batch.t(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
@@ -119,18 +119,31 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       with {:ok, guards} <-
              compile_foreign_key_guards(command.metadata, assignments, length(params)) do
         conflict_action = compile_conflict_action(update_assignments)
-
+        offset = length(params) + length(guards.params)
+        {condition, condition_params} = conflict_condition(command, offset)
         values_clause = guarded_values_clause(values, guards.text)
 
         {:ok,
          %{
            text:
-             "INSERT INTO #{quote_relation(command.relation)} (#{Enum.join(columns, ", ")}) #{values_clause} ON CONFLICT (#{conflict_target}) #{conflict_action}#{returning}",
-           params: params ++ guards.params
+             "INSERT INTO #{quote_relation(command.relation)} (#{Enum.join(columns, ", ")}) #{values_clause} ON CONFLICT (#{conflict_target}) #{conflict_action}#{condition}#{returning}",
+           params: params ++ guards.params ++ condition_params
          }}
       end
     else
       {:error, _} = error -> error
+    end
+  end
+
+  defp conflict_condition(command, offset) do
+    case ReferenceConditions.conflict(
+           command,
+           SelectoDBPostgreSQL.Adapter,
+           &guard_tenant/3,
+           offset
+         ) do
+      nil -> {"", []}
+      {text, params} -> {" WHERE " <> text, params}
     end
   end
 
@@ -186,6 +199,47 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
          params: assignment_params ++ predicate.params ++ guards.params
        }}
     end
+  end
+
+  @doc false
+  # Locks the rows that the command finds, or nil when nothing needs that. An UPDATE that
+  # waits for a row goes on with the rows of other tables as they were before the wait, so
+  # its check could not see what the other session changed in them. The lock waits instead.
+  def compile_lock(%Command{} = command, opts) do
+    case lock_predicate(command) do
+      nil ->
+        {:ok, nil}
+
+      predicate ->
+        with {:ok, predicate} <- compile_predicate(predicate, write_opts(command, opts), 0) do
+          {:ok,
+           %{
+             text:
+               "SELECT count(*) FROM (SELECT 1 FROM #{quote_relation(command.relation)} " <>
+                 "WHERE #{predicate.text} FOR UPDATE) AS locked",
+             params: predicate.params
+           }}
+        end
+    end
+  end
+
+  defp lock_predicate(%Command{operation: :upsert} = command),
+    do: if(ReferenceConditions.waits?(command), do: conflict_predicate(command))
+
+  defp lock_predicate(%Command{predicate: predicate} = command) do
+    Members.without(predicate) || if(ReferenceConditions.waits?(command), do: predicate)
+  end
+
+  # The stored row that an upsert finds.
+  defp conflict_predicate(command) do
+    target = command.metadata |> Map.get(:conflict_target, []) |> List.wrap()
+
+    values =
+      for field <- target,
+          assignment = Enum.find(command.assignments, &(to_string(&1.field) == to_string(field))),
+          do: {:eq, {:field, assignment.field}, assignment.value}
+
+    if values != [] and length(values) == length(target), do: {:and, values}
   end
 
   defp compile_delete(%Command{predicate: nil}, _opts) do
@@ -310,13 +364,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
        ) do
     alias_name = quote_identifier("selecto_fk_parent")
     tenant_column = "#{alias_name}.#{quote_identifier(tenant_field)}"
-    tenants = List.wrap(tenant)
-
-    scope =
-      tenants
-      |> Enum.with_index(offset + 2)
-      |> Enum.map(fn {_tenant, index} -> guard_equality(tenant_column, "$#{index}") end)
-      |> any_of()
+    {scope, tenants} = guard_tenant(%{tenant_value: tenant}, tenant_column, offset + 1)
 
     {guard_exists(
        presence,
@@ -324,6 +372,20 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
        guard_equality("#{alias_name}.#{quote_identifier(target_field)}", "$#{offset + 1}"),
        scope
      ), [value | tenants]}
+  end
+
+  @doc false
+  # The tenant column of a referenced row, held to the tenants of a guard.
+  def guard_tenant(%{tenant_value: tenant}, column, offset) do
+    tenants = List.wrap(tenant)
+
+    text =
+      tenants
+      |> Enum.with_index(offset + 1)
+      |> Enum.map(fn {_tenant, index} -> guard_equality(column, "$#{index}") end)
+      |> any_of()
+
+    {text, tenants}
   end
 
   defp guard_presence(guard, tenant) do
@@ -412,6 +474,11 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       {:ok, %{text: text, params: compiled_value.params}}
     end
   end
+
+  def compile_predicate({:member, {:field, field}, members}, opts, offset),
+    do:
+      {:ok,
+       Members.condition(members, quote_field(field, opts), SelectoDBPostgreSQL.Adapter, offset)}
 
   def compile_predicate({:is_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}

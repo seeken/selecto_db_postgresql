@@ -103,6 +103,61 @@ defmodule SelectoDBPostgreSQL.GraphCompilerTest do
              Adapter.execute_write_unsafe(:unused, malformed, server_version_major: 17)
   end
 
+  test "MERGE takes a row whose predicate names its fields as text or as atoms" do
+    %{nodes: [_root, node]} = graph!()
+
+    with_id = fn node, named, id ->
+      predicate =
+        {:and, [{:eq, {:field, named}, id}, {:eq, {:field, "tenant_id"}, {:literal, 7}}]}
+
+      put_in(node.rows, [
+        %{hd(node.rows) | command: %{hd(node.rows).command | predicate: predicate}}
+      ])
+    end
+
+    node = %{node | sync_predicate: {:eq, {:field, :tenant_id}, {:literal, 7}}}
+
+    for identity <- [:id, "id"], named <- [:id, "id"] do
+      node = with_id.(%{node | identity_fields: [identity]}, named, {:literal, 11})
+      assert GraphCompiler.merge_eligible?(node, 17)
+    end
+
+    # Another field, or another value, is no predicate that a MERGE applies.
+    refute GraphCompiler.merge_eligible?(with_id.(node, :sku, {:literal, 11}), 17)
+    refute GraphCompiler.merge_eligible?(with_id.(node, :id, {:literal, "11"}), 17)
+    refute GraphCompiler.merge_eligible?(with_id.(node, :id, {:literal, :"11"}), 17)
+  end
+
+  test "several new rows have a MERGE of their own, after the changed and missing ones" do
+    %{nodes: [root, node]} = graph = graph!()
+    [changed, new] = node.rows
+
+    preview = fn rows, delete_missing? ->
+      node = %{node | rows: rows, delete_missing?: delete_missing?}
+
+      assert {:ok, %{metadata: %{merge_nodes: ["items"]}} = preview} =
+               Adapter.preview_write(:unused, %{graph | nodes: [root, node]},
+                 server_version_major: 17
+               )
+
+      preview.statements |> tl() |> Enum.map(& &1.text)
+    end
+
+    others = [new, %{new | id: "2", path: [:items, 2]}]
+
+    assert [first, last] = preview.([changed | others], true)
+    assert first =~ "ON target.id = source.id WHEN MATCHED"
+    assert first =~ "WHEN NOT MATCHED BY SOURCE"
+    refute first =~ "THEN INSERT"
+    assert last =~ "ON FALSE WHEN NOT MATCHED AND source.__selecto_existing = FALSE THEN INSERT"
+    refute last =~ "BY SOURCE"
+
+    assert ["DELETE FROM order_items " <> _, ^last] = preview.(others, true)
+    assert [^last] = preview.(others, false)
+    assert [one] = preview.([changed, new], true)
+    assert one =~ "THEN INSERT"
+  end
+
   defp graph! do
     root =
       command!(%{

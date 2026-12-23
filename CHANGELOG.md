@@ -3,6 +3,22 @@
 Unreleased
 ----------
 
+- Fixed: on PostgreSQL 17 and later, several new children of an owned set take the keys that the database makes in the order in which they were given. Before, the planner's join decided, so with a large table 20 new children could get their keys in reverse. They are now written by a `MERGE` of their own, after the changed and the missing ones.
+
+- Breaking: `mix selecto_db_postgresql.verify_sql`, and the tests with `--include postgres`, use the server that the environment names: `SELECTO_POSTGRES_TEST_URL`, or a host and a port. Without one they stop. Before, they used `localhost:5432`. Some of these tests also ran, and connected, without `--include postgres`.
+
+- An owned set of children whose `identity_fields` are atoms, such as `[:id]`, is written with one `MERGE` on PostgreSQL 17 and later, as with `["id"]`. Before, each row had a statement of its own.
+
+- Security: the statement that updates or deletes a child of a repository's cone contains the association, where that says more than which keys match. Before, a child that another session had taken out of it since the load was still changed. The child is locked first, so the condition sees what the other session did. Needs the matching `selecto`.
+
+- Fixed: an update that changes which table a key refers to, such as the type of a note's parent, locks its rows before it writes them. Before, an update that waited for another session's change of the note was checked against the parent as it was before the wait, so a parent that the other session had changed or deleted was accepted. Such an update sends one statement more.
+
+- An owned set of children whose parent depends on a type stays one `MERGE` on PostgreSQL 17 and later, which checks each row in its `RETURNING`. One row that fails refuses the whole write.
+
+- Fixed: an update of several rows whose parents are in the same table is checked against the rows as it leaves them, not as they were. Needs the matching `selecto`.
+
+- Security, breaking: a write is refused with `:cardinality_mismatch` when the row that it leaves meets the conditions of none of the associations that take its key to different tables, such as a note of type `"vendor"` below a customer. Before, it was stored. Needs the matching `selecto`.
+
 - Fixed: `mix selecto.bench` runs. Before, it stopped at an Ecto function that does not exist, a missing adapter and a wrong call of Benchee. It takes `--warmup` as well.
 
 - Text that PostgreSQL cannot store, because it is not valid UTF-8 or has a NUL, is refused with `:invalid_value`. Before, the write failed with `:execution_failed`.

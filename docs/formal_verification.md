@@ -65,7 +65,7 @@ implementation:
 Run the live conformance layer with a supported PostgreSQL URL:
 
 ```sh
-SELECTO_POSTGRES_TEST_URL=postgres://postgres:postgres@localhost:5432/postgres \
+SELECTO_POSTGRES_TEST_URL=postgres://postgres:postgres@127.0.0.1:55432/postgres \
   SELECTO_ECOSYSTEM_USE_LOCAL=1 mise exec -- mix test --include postgres
 ```
 
@@ -77,7 +77,7 @@ substitution, filter conjunction, inner and left joins, grouping with count and
 sum, ordering, and limits:
 
 ```sh
-SELECTO_POSTGRES_TEST_URL=postgres://postgres:postgres@localhost:5432/postgres \
+SELECTO_POSTGRES_TEST_URL=postgres://postgres:postgres@127.0.0.1:55432/postgres \
   SELECTO_ECOSYSTEM_USE_LOCAL=1 mise exec -- mix selecto_db_postgresql.verify_sql
 ```
 

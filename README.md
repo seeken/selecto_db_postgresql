@@ -31,7 +31,7 @@ Run the package tests and the deterministic bounded adapter-safety model with:
 ```sh
 SELECTO_ECOSYSTEM_USE_LOCAL=1 mise exec -- mix precommit
 SELECTO_ECOSYSTEM_USE_LOCAL=1 mise exec -- mix selecto_db_postgresql.verify
-SELECTO_POSTGRES_TEST_URL=postgres://postgres:postgres@localhost:5432/postgres \
+SELECTO_POSTGRES_TEST_URL=postgres://postgres:postgres@127.0.0.1:55432/postgres \
   SELECTO_ECOSYSTEM_USE_LOCAL=1 mise exec -- mix selecto_db_postgresql.verify_sql
 ```
 
@@ -492,7 +492,7 @@ preserves the checked-out PostgreSQL session instead of unnecessarily killing
 and reconnecting it. The connected stream regression checks the same backend
 PID and a session-local temporary table after cancellation.
 
-Run `mix test --include postgres` for connected adapter tests. The sibling
+Run `mix test --include postgres` for connected adapter tests. Name the server with `SELECTO_POSTGRES_TEST_URL`, or with `SELECTO_POSTGRES_TEST_HOST` and `SELECTO_POSTGRES_TEST_PORT`; `SELECTO_POSTGRES_TEST_USER`, `_PASSWORD` and `_DATABASE` are optional, and libpq's `PG*` variables stand in for all of them. There is no default server: without a name the tests, and `mix selecto_db_postgresql.verify_sql`, refuse to start. The sibling
 SPA API's `scripts/verify_postgres_exports.exs` additionally exercises exact
 scalar exports, early cancellation, disk-backed worksheet rollover and the
 canonical API engine helper against synthetic session-local data.

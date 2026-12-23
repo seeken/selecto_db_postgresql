@@ -59,20 +59,43 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptionsTest do
     end
   end
 
-  test "environment ports are validated before Postgrex receives them" do
-    previous_url = System.get_env("SELECTO_POSTGRES_TEST_URL")
-    previous_port = System.get_env("SELECTO_POSTGRES_TEST_PORT")
+  @names ~w(SELECTO_POSTGRES_TEST_URL SELECTO_POSTGRES_TEST_HOST SELECTO_POSTGRES_TEST_PORT
+    PGHOST PGPORT)
 
-    on_exit(fn ->
-      restore_env("SELECTO_POSTGRES_TEST_URL", previous_url)
-      restore_env("SELECTO_POSTGRES_TEST_PORT", previous_port)
-    end)
+  describe "the environment" do
+    setup do
+      before = Map.new(@names, &{&1, System.get_env(&1)})
+      on_exit(fn -> System.put_env(before) end)
+      Enum.each(@names, &System.delete_env/1)
+    end
 
-    System.delete_env("SELECTO_POSTGRES_TEST_URL")
-    System.put_env("SELECTO_POSTGRES_TEST_PORT", "65536")
+    test "ports are validated before Postgrex receives them" do
+      System.put_env("SELECTO_POSTGRES_TEST_HOST", "db.example.test")
+      System.put_env("SELECTO_POSTGRES_TEST_PORT", "65536")
 
-    assert_raise ArgumentError, ~r/integer from 1 to 65535/, fn ->
-      ConnectionOptions.options()
+      assert_raise ArgumentError, ~r/integer from 1 to 65535/, fn ->
+        ConnectionOptions.options()
+      end
+    end
+
+    test "names the server: nothing stands in for a host or a port" do
+      for named <- [
+            %{},
+            %{"SELECTO_POSTGRES_TEST_HOST" => "db.example.test"},
+            %{"SELECTO_POSTGRES_TEST_PORT" => "55432"},
+            %{"PGHOST" => "db.example.test"}
+          ] do
+        Enum.each(@names, &System.delete_env/1)
+        System.put_env(named)
+
+        assert_raise ArgumentError, ~r/no PostgreSQL server is named/, fn ->
+          ConnectionOptions.options()
+        end
+      end
+
+      System.put_env("PGPORT", "55432")
+      assert ConnectionOptions.options()[:hostname] == "db.example.test"
+      assert ConnectionOptions.options()[:port] == 55_432
     end
   end
 
@@ -82,7 +105,4 @@ defmodule SelectoDBPostgreSQL.Verification.ConnectionOptionsTest do
     assert error.message =~ "SELECTO_POSTGRES_TEST_URL"
     refute error.message =~ url
   end
-
-  defp restore_env(key, nil), do: System.delete_env(key)
-  defp restore_env(key, value), do: System.put_env(key, value)
 end
