@@ -413,6 +413,14 @@ defmodule SelectoDBPostgreSQL.CommitRefusalTest do
         do: refute(Adapter.commit_refused?(server.(sqlstate, "ERROR")))
 
     refute Adapter.commit_refused?(server.("XX000", "PANIC"))
+
+    # The severity comes in the server's language.
+    for sqlstate <- ~w(23503 40001 P0001),
+        do: assert(Adapter.commit_refused?(server.(sqlstate, "FEHLER")))
+
+    for severity <- ["FATAL", "SCHWERWIEGEND"],
+        do: refute(Adapter.commit_refused?(server.("25P02", severity)))
+
     refute Adapter.commit_refused?(%DBConnection.ConnectionError{message: "closed"})
     refute Adapter.commit_refused?({:connection_exit, :timeout})
   end

@@ -5512,10 +5512,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   @doc false
   # Whether the server refused a COMMIT, so that nothing was saved. A FATAL error ends
-  # the session and does not say so.
+  # the session and does not say so. Postgrex gives the severity in the server's language
+  # (lc_messages), so a word other than ERROR counts as FATAL, except with a class that
+  # never ends a session: 23, 40 and P0 (RAISE).
   def commit_refused?(%Postgrex.Error{postgres: %{} = native} = error) do
-    Map.get(native, :severity) not in ["FATAL", "PANIC"] and
-      error |> normalize_error() |> Selecto.Transaction.commit_refused?()
+    normalized = normalize_error(error)
+    sqlstate = to_string(normalized.details[:sqlstate])
+
+    (Map.get(native, :severity, "ERROR") == "ERROR" or
+       String.starts_with?(sqlstate, ["23", "40", "P0"])) and
+      Selecto.Transaction.commit_refused?(normalized)
   end
 
   def commit_refused?(_reason), do: false
