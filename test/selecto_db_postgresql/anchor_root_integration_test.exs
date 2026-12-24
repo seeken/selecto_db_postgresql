@@ -75,6 +75,7 @@ defmodule SelectoDBPostgreSQL.AnchorRootIntegrationTest do
       source: %{
         source_table: "selecto_anchor_items",
         primary_key: :id,
+        tenant_field: :tenant_id,
         fields: [:id, :tenant_id, :order_id, :sku, :quantity],
         redact_fields: [],
         columns: %{
@@ -168,6 +169,7 @@ defmodule SelectoDBPostgreSQL.AnchorRootIntegrationTest do
       source: %{
         source_table: "selecto_anchor_audit",
         primary_key: :id,
+        tenant_field: :tenant_id,
         fields: [:id, :tenant_id, :note],
         redact_fields: [],
         columns: %{

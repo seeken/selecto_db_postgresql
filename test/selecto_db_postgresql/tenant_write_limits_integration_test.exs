@@ -26,7 +26,7 @@ defmodule SelectoDBPostgreSQL.TenantWriteLimitsIntegrationTest do
   @domains [
     read: {:t, nil},
     read_and_write: {:t, :s},
-    write: {nil, :t},
+    same: {:t, :t},
     swapped: {:s, :t}
   ]
 
@@ -127,12 +127,8 @@ defmodule SelectoDBPostgreSQL.TenantWriteLimitsIntegrationTest do
 
   defp add(query, limit, fun), do: Enum.reduce(limit, query, &fun.(&2, &1))
 
-  # The host's trusted tenant holds each column the domain declares as one. A
-  # domain that declares it for writes only takes it on the write.
+  # The host's trusted tenant holds each column the domain declares as one.
   defp operation(query, _declared, false), do: Selecto.write(query)
-
-  defp operation(query, {nil, _scope}, true),
-    do: query |> Selecto.write() |> SelectoUpdato.with_tenant(%{tenant_id: 8})
 
   defp operation(query, _declared, true), do: query |> Selecto.with_tenant(8) |> Selecto.write()
 

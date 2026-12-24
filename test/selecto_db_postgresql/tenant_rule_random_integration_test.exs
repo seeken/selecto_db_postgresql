@@ -32,7 +32,7 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
     renamed: {[:org], :org, nil},
     named: {[:org, :site], :org, nil},
     carried: {[:org, :tenant], :org, nil},
-    written: {[:tenant], nil, :tenant},
+    written: {[:tenant], :tenant, :tenant},
     loose: {[:tenant], nil, nil},
     org: {[], :id, nil},
     agency: {[:uid], :id, nil},
@@ -173,7 +173,7 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
   defp roles(table) do
     case @tables[table] do
       {_columns, nil, nil} -> []
-      {_columns, nil, scope} -> [tenant: scope]
+      {_columns, field, field} -> [tenant: field]
       {_columns, field, nil} -> [tenant: field]
       {_columns, field, scope} -> [tenant: field, site: scope]
     end
@@ -235,10 +235,7 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
     if field, do: Map.put(source, :tenant_field, field), else: source
   end
 
-  # As a relation, `written` does not say that it has a tenant. A domain with two
-  # tenant columns pairs them with its relations' by name.
-  defp related?(_table, :written), do: false
-
+  # A domain with two tenant columns pairs them with its relations' by name.
   defp related?(table, name) when name in [:renamed, :named, :carried, :org, :agency],
     do: table not in [:two, :swapped]
 
@@ -255,13 +252,13 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
     |> nest(reader, limits, columns, depth, elem(around, 1))
   end
 
-  # No query carries its site to a relation, as documented; and `one` holds sites
-  # as far as `swapped` can tell. A join of one that stands alone reads all of
+  # No query carries its site to a relation, as documented; and `one` and
+  # `written` hold sites as far as `swapped` can tell. A join of one that stands alone reads all of
   # `loose`, as documented too.
   defp relations(table, {alone?, limits}) do
     unheld =
       cond do
-        alone? and table == :swapped -> [:one, :two, :swapped]
+        alone? and table == :swapped -> [:one, :written, :two, :swapped]
         limits[:site] -> [:two, :swapped]
         true -> []
       end
@@ -299,7 +296,7 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
         is_nil(limits[role]) ->
           query
 
-        role == :tenant and limits[role] == :id and table != :written and chance(0.5) ->
+        role == :tenant and limits[role] == :id and chance(0.5) ->
           Selecto.with_tenant(query, 7)
 
         true ->

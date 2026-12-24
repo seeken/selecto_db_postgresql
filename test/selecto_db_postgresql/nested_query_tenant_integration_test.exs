@@ -870,7 +870,7 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
       counted = %{"as" => "n", "aggregate" => "count"}
 
       extra = %{
-        schemas: %{kin: domain("", "accounts", :parent_id, [:id, :tenant_id, :parent_id]).source},
+        schemas: %{kin: domain("", "accounts", :tenant_id, [:id, :tenant_id, :parent_id]).source},
         query_members: %{
           ctes: %{
             kin: %{
@@ -897,11 +897,16 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
         assert ids(families |> limit.() |> member.()) == [3]
         assert ids(families |> member.() |> limit.()) == [3]
 
-        # The member is held to both columns.
+        # The member is held to the tenant, as a joined relation is.
         {sql, params} = families |> limit.() |> member.() |> Selecto.to_sql()
-        assert params |> Enum.sort() |> Enum.take(4) == [1, 1, 2, 2]
+        assert params |> Enum.sort() |> Enum.take(3) == [1, 1, 2]
         assert sql |> String.split(~r/tenant_id = \$/) |> length() == 3
       end
+
+      # A definition of the same table with the second column alone would leave out the tenant.
+      second = put_in(extra, [:schemas, :kin, :tenant_field], "parent_id")
+      error = assert_raise Selecto.Error, fn -> families(context, second) end
+      assert [%{code: :invalid_tenant_field}] = error.details.errors
     end
   end
 
