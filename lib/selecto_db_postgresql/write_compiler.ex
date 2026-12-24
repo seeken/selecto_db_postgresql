@@ -3,7 +3,16 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   alias Selecto.DecimalText
   alias Selecto.SQL.TypedParam
-  alias Selecto.Write.{Command, Error, Members, Preview, ReferenceConditions, ReferenceGuards}
+
+  alias Selecto.Write.{
+    AssociationRows,
+    Command,
+    Error,
+    Members,
+    Preview,
+    ReferenceConditions,
+    ReferenceGuards
+  }
 
   @spec preview(Command.t() | Selecto.Write.Batch.t(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
@@ -479,6 +488,16 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     do:
       {:ok,
        Members.condition(members, quote_field(field, opts), SelectoDBPostgreSQL.Adapter, offset)}
+
+  def compile_predicate({:associated, association}, opts, offset) do
+    AssociationRows.condition(
+      association,
+      SelectoDBPostgreSQL.Adapter,
+      opts[:predicate_relation_alias],
+      offset,
+      &compile_predicate(&1, opts, &2)
+    )
+  end
 
   def compile_predicate({:is_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}

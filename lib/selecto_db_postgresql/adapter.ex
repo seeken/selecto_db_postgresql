@@ -2011,17 +2011,21 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, parent_result} <-
            execute_candidate_query(connection, parent_query, predicate.params, opts),
          {:ok, parent_id} <- exactly_one_parent(parent_result, request),
-         fields = candidate_fields(request),
-         child_query = candidate_child_query(request, fields),
+         {:ok, taken} <- candidate_association(request, connection),
+         child_query = candidate_child_query(request, candidate_fields(request), taken.text),
          {:ok, child_result} <-
-           execute_candidate_query(connection, child_query, [parent_id], opts),
+           execute_candidate_query(connection, child_query, [parent_id | taken.params], opts),
          :ok <- ensure_candidate_bound(child_result, request) do
       {:ok,
        %CandidateState{
          rows: result_rows(child_result),
          complete?: true,
          protection: :locked,
-         revision: %{parent_key: request.parent_key, parent_id: parent_id}
+         revision: %{
+           parent_key: request.parent_key,
+           parent_id: parent_id,
+           association: request.association
+         }
        }}
     end
   end
@@ -2425,12 +2429,22 @@ defmodule SelectoDBPostgreSQL.Adapter do
     |> Enum.sort()
   end
 
-  defp candidate_child_query(request, fields) do
+  defp candidate_association(%{association: nil}, _connection),
+    do: {:ok, %{text: "TRUE", params: []}}
+
+  defp candidate_association(request, connection) do
+    opts = with_session_zone([context: request.context], connection)
+    WriteCompiler.compile_predicate({:associated, request.association}, opts, 1)
+  end
+
+  defp candidate_child_query(request, fields, taken) do
     selected = Enum.map_join(fields, ", ", &quote_identifier/1)
     order = Enum.map_join(request.identity_fields, ", ", &quote_identifier/1)
 
     "SELECT #{selected} FROM #{quote_relation(request.child_relation)} " <>
-      "WHERE #{quote_identifier(request.child_key)} = $1 ORDER BY #{order} " <>
+      "WHERE #{quote_identifier(request.child_key)} = $1 " <>
+      if(request.association, do: "AND #{taken} ", else: "") <>
+      "ORDER BY #{order} " <>
       "LIMIT #{request.max_rows + 1}"
   end
 

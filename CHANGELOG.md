@@ -3,6 +3,8 @@
 Unreleased
 ----------
 
+- Security, breaking: a child written through its parent has to meet the `where` and the `conditions` of that association, as it is stored and as the write leaves it. Otherwise the write is refused with `:cardinality_mismatch`. Before, a closed line could be stored, changed or deleted through an association of the open ones, and an owned set deleted the closed lines that it did not list. Needs the matching `selecto`.
+
 - Fixed: on PostgreSQL 17 and later, several new children of an owned set take the keys that the database makes in the order in which they were given. Before, the planner's join decided, so with a large table 20 new children could get their keys in reverse. They are now written by a `MERGE` of their own, after the changed and the missing ones.
 
 - Breaking: `mix selecto_db_postgresql.verify_sql`, and the tests with `--include postgres`, use the server that the environment names: `SELECTO_POSTGRES_TEST_URL`, or a host and a port. Without one they stop. Before, they used `localhost:5432`. Some of these tests also ran, and connected, without `--include postgres`.
