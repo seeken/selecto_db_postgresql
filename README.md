@@ -20,8 +20,8 @@ def deps do
 end
 ```
 
-Postgrex 0.22.x is the supported driver series; the lockfile and PostgreSQL
-matrix use 0.22.4. PostgreSQL 14 is the minimum supported server version;
+Postgrex 0.23 from 0.23.1 on is the supported driver series, and 0.22.4 is
+accepted; the lockfile and PostgreSQL matrix use 0.23.1. PostgreSQL 14 is the minimum supported server version;
 the live CI matrix covers PostgreSQL 14–18.
 
 ## Verification

@@ -1,7 +1,7 @@
 # Migrating to PostgreSQL adapter 0.6
 
 This 0.6.0 beta release accompanies core 0.6 and SelectoApi 0.6. Install compatible versions together.
-The Postgrex requirement remains the supported `~> 0.22.0` series.
+It requires Postgrex 0.23.1 or later in the 0.23 series, or 0.22.4 or later in the 0.22 series.
 
 `Selecto.configure/3` returns `{:ok, engine}` or `{:error, %Selecto.Error{}}`.
 Use `Selecto.configure!/3` when a raising constructor is appropriate. Both

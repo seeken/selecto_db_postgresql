@@ -1,7 +1,7 @@
 defmodule SelectoDBPostgreSQL.MixProject do
   use Mix.Project
 
-  @selecto_ref "e963f8dea2aa3df44c6be66941a23efb9cd9cbbb"
+  @selecto_ref "a55d86815a4b2d92684a02a91e7c8200bd5bdee0"
   @version "0.6.0"
   @source_url "https://github.com/seeken/selecto_db_postgresql"
 
@@ -39,7 +39,7 @@ defmodule SelectoDBPostgreSQL.MixProject do
   defp deps do
     [
       selecto_dep(),
-      {:postgrex, "~> 0.22.0"},
+      {:postgrex, "~> 0.22.4 or ~> 0.23.1"},
       {:ecto_sql, "~> 3.13", optional: true},
       {:benchee, "~> 1.5", only: [:dev, :test], optional: true},
       {:benchee_html, "~> 1.0", only: [:dev, :test], optional: true},

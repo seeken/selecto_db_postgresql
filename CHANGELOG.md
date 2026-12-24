@@ -3,6 +3,11 @@
 Unreleased
 ----------
 
+- Security: Postgrex is locked at 0.23.1, which refuses a decimal with a huge exponent
+  instead of spending the CPU on it (CVE-2026-139965). The 0.23 series is supported from
+  that version on, and 0.22 from 0.22.4 on, before which Postgrex has SQL injections of
+  its own. The lock also has Ecto 3.15.0 (CVE-2026-118391).
+
 - Breaking: a write whose `COMMIT` got no answer fails with `:transaction_outcome_unknown`,
   and its connection is closed. Before, it was `:query_enforcement` with the code
   `:query_rule_not_evaluable`, as if the write had been refused, or `:transaction_failed`
