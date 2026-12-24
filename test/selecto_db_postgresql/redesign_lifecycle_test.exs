@@ -347,7 +347,7 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
                )
 
       assert error.type in [:connection_error, :query_error, :timeout_error]
-      refute error.code == :commit_outcome_unknown
+      refute error.code == :transaction_outcome_unknown
       refute_receive :unexpected_transaction_callback, 25
     after
       send(holder, :release)
@@ -429,7 +429,7 @@ defmodule SelectoDBPostgreSQL.RedesignLifecycleTest do
     Process.exit(driver, :kill)
     assert_receive {:DOWN, ^driver_ref, :process, ^driver, :killed}, 5_000
 
-    assert_receive {:commit_result, ^owner, {:error, %Error{code: :commit_outcome_unknown}}},
+    assert_receive {:commit_result, ^owner, {:error, %Error{code: :transaction_outcome_unknown}}},
                    5_000
 
     assert_receive {:DOWN, ^owner_ref, :process, ^owner, :normal}, 5_000

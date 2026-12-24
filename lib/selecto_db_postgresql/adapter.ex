@@ -5173,19 +5173,18 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   defp managed_ecto_transaction(repo, transaction_opts, fun) do
-    transaction_result =
+    driver_commit(fn ended ->
       repo.transaction(
         fn ->
           with {:error, reason} <- safe_ecto_query(repo, @read_committed) do
             repo.rollback(write_error(:transaction_failed, reason))
           end
 
-          ecto_transaction_result(repo, fun)
+          repo |> ecto_transaction_result(fun) |> tap(ended)
         end,
         transaction_opts
       )
-
-    transaction_result
+    end)
   rescue
     exception ->
       {:error,
@@ -5402,33 +5401,52 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # transaction API. Keep DBConnection's transaction-mode bookkeeping for that
   # callback; a raw BEGIN handle would disconnect on a nested transaction.
   defp driver_postgres_transaction(connection, opts, fun) do
-    Postgrex.transaction(
-      connection,
-      fn transaction_connection ->
-        Postgrex.query!(transaction_connection, @read_committed, [])
+    driver_commit(fn ended ->
+      Postgrex.transaction(
+        connection,
+        fn transaction_connection ->
+          Postgrex.query!(transaction_connection, @read_committed, [])
 
-        result =
-          with :ok <-
-                 SelectoDBPostgreSQL.DBContext.admit(
-                   &guard_statement(transaction_connection, &1, &2),
-                   Keyword.get(opts, :selecto_db_context),
-                   true,
-                   transaction_connection
-                 ),
-               do: fun.(transaction_connection)
+          result =
+            with :ok <-
+                   SelectoDBPostgreSQL.DBContext.admit(
+                     &guard_statement(transaction_connection, &1, &2),
+                     Keyword.get(opts, :selecto_db_context),
+                     true,
+                     transaction_connection
+                   ),
+                 do: fun.(transaction_connection)
 
-        case result do
-          {:ok, results} -> results
-          {:error, error} -> Postgrex.rollback(transaction_connection, error)
-        end
-      end,
-      opts
-    )
+          case result do
+            {:ok, results} -> tap(results, ended)
+            {:error, error} -> Postgrex.rollback(transaction_connection, error)
+          end
+        end,
+        opts
+      )
+    end)
   rescue
     exception ->
       {:error, {:transaction_exception, exception.__struct__, Exception.message(exception)}}
   catch
     :exit, reason -> {:error, {:connection_exit, reason}}
+  end
+
+  # A transaction whose COMMIT the driver sends when the callback returns. The callback
+  # calls `ended` last, so what the driver raises after that is the COMMIT's failure.
+  defp driver_commit(transact) do
+    ref = make_ref()
+
+    try do
+      transact.(fn _result -> Process.put(ref, true) end)
+    catch
+      kind, reason when kind in [:error, :exit] ->
+        if Process.get(ref),
+          do: {:error, commit_error(reason)},
+          else: :erlang.raise(kind, reason, __STACKTRACE__)
+    after
+      Process.delete(ref)
+    end
   end
 
   # Postgrex.transaction/3 hardcodes bare BEGIN. These controls stay on the
@@ -5467,7 +5485,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       case write_control(connection, "COMMIT", opts) do
         {:ok, %{command: :commit}} -> result
         {:ok, _other} -> broken({:error, write_error(:transaction_failed, :not_committed)})
-        {:error, _} = error -> rollback_owned_write(connection, opts, error)
+        {:error, reason} -> failed_commit(connection, opts, commit_error(reason))
       end
     else
       rollback_owned_write(connection, opts, {:error, :transaction_ended})
@@ -5476,6 +5494,40 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp finish_owned_write(connection, opts, result),
     do: rollback_owned_write(connection, opts, result)
+
+  # An unknown outcome is not rolled back, and nothing else runs on its connection.
+  defp failed_commit(connection, _opts, %Error{type: :transaction_outcome_unknown} = unknown) do
+    close(connection)
+    {:error, unknown}
+  end
+
+  defp failed_commit(connection, opts, refusal) do
+    rollback_owned_write(connection, opts, {:error, write_error(:transaction_failed, refusal)})
+  end
+
+  # The server's refusal as the driver gives it, or that the outcome is unknown.
+  defp commit_error(reason) do
+    if commit_refused?(reason), do: reason, else: Error.transaction_outcome_unknown()
+  end
+
+  @doc false
+  # Whether the server refused a COMMIT, so that nothing was saved. A FATAL error ends
+  # the session and does not say so.
+  def commit_refused?(%Postgrex.Error{postgres: %{} = native} = error) do
+    Map.get(native, :severity) not in ["FATAL", "PANIC"] and
+      error |> normalize_error() |> Selecto.Transaction.commit_refused?()
+  end
+
+  def commit_refused?(_reason), do: false
+
+  defp close(%DBConnection{pool_ref: pool_ref} = connection) do
+    if DBConnection.status(connection) != :error do
+      reason = DBConnection.ConnectionError.exception("COMMIT got no answer")
+      _ = DBConnection.Holder.disconnect(pool_ref, reason)
+    end
+
+    :ok
+  end
 
   defp rollback_owned_write(connection, opts, result, attempts \\ 20) do
     case write_control(connection, "ROLLBACK", opts) do

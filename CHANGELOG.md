@@ -3,6 +3,18 @@
 Unreleased
 ----------
 
+- Breaking: a write whose `COMMIT` got no answer fails with `:transaction_outcome_unknown`,
+  and its connection is closed. Before, it was `:query_enforcement` with the code
+  `:query_rule_not_evaluable`, as if the write had been refused, or `:transaction_failed`
+  on an Ecto repository and with a `:committed_effect_sink`. That goes for a lost
+  connection, a time limit without an answer, a FATAL error and the SQLSTATEs 08xxx,
+  40003, 53100, 58030, 57P01 to 57P05, 25P03 and 25P04.
+
+- Breaking: a `COMMIT` that the server refuses has the same answer on an Ecto repository
+  and with a `:committed_effect_sink` as on a pool: `:native_constraint_violation` with
+  the category for a deferred constraint, else `:transaction_failed` with the `sqlstate`,
+  such as 40001 or 40P01. Before, only the name of the driver's exception was left.
+
 - Security, breaking: a child written through its parent has to meet the `where` and the `conditions` of that association, as it is stored and as the write leaves it. Otherwise the write is refused with `:cardinality_mismatch`. Before, a closed line could be stored, changed or deleted through an association of the open ones, and an owned set deleted the closed lines that it did not list. Needs the matching `selecto`.
 
 - Fixed: on PostgreSQL 17 and later, several new children of an owned set take the keys that the database makes in the order in which they were given. Before, the planner's join decided, so with a large table 20 new children could get their keys in reverse. They are now written by a `MERGE` of their own, after the changed and the missing ones.
