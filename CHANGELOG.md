@@ -7,6 +7,23 @@ Unreleased
   row by row, with what they were shown, and its preview reads the rows without a lock, so
   it also works on a read-only connection. Needs the matching `selecto`.
 
+- Security, breaking: a write whose key another table shares, such as a user and its
+  profile, is refused in a host's `REPEATABLE READ` transaction, with the code
+  `:query_rule_not_evaluable`. Before, that transaction did not see the row that another
+  tenant had just written, and both were stored.
+
+- Security: a write of a parent and its children keeps to `max_items` and to rules that
+  count the children when another write of the same parent runs at the same time. An
+  upsert locks its row, or its table (`SHARE ROW EXCLUSIVE`) when the row is not there
+  yet, in a `READ COMMITTED` transaction. Before, it ran at `SERIALIZABLE`, which
+  protects only against other `SERIALIZABLE` transactions, so an upsert and an addition
+  to the same parent could both be stored. Such an upsert needs the `UPDATE` privilege on
+  the table, and other writes of that table wait until it is done.
+
+- Breaking: a write that reads its parent's children to check them is refused in a host's
+  `REPEATABLE READ` transaction, with the code `:required_data_rule_pending`. Use
+  `READ COMMITTED` or `SERIALIZABLE`.
+
 - Security: Postgrex is locked at 0.23.1, which refuses a decimal with a huge exponent
   instead of spending the CPU on it (CVE-2026-139965). The 0.23 series is supported from
   that version on, and 0.22 from 0.22.4 on, before which Postgrex has SQL injections of

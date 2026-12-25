@@ -335,7 +335,7 @@ defmodule SelectoDBPostgreSQL.WriteGraphIntegrationTest do
              Adapter.execute_prepared_write_unsafe(connection, prepare)
   end
 
-  test "protects both prepared upsert branches at serializable isolation", %{
+  test "locks the target of both prepared upsert branches", %{
     connection: connection
   } do
     execute!(
@@ -368,7 +368,7 @@ defmodule SelectoDBPostgreSQL.WriteGraphIntegrationTest do
                        %RecordState{
                          exists?: false,
                          complete?: true,
-                         protection: :serializable,
+                         protection: :locked,
                          values: %{}
                        }} = loader.(request)
 
@@ -381,7 +381,7 @@ defmodule SelectoDBPostgreSQL.WriteGraphIntegrationTest do
                        %RecordState{
                          exists?: true,
                          complete?: true,
-                         protection: :serializable,
+                         protection: :locked,
                          values: %{"reference" => "UPSERT-PREPARED", "tenant_id" => 7}
                        }} = loader.(request)
 

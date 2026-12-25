@@ -2000,6 +2000,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   def load_candidate_state(connection, %CandidateRequest{} = request, opts) do
     with :ok <- validate_candidate_request(request),
+         :ok <- require_current_rows(connection, opts),
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              request.parent_command.predicate,
@@ -2044,7 +2045,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   def load_record_state(connection, %RecordRequest{} = request, opts) do
     with :ok <- validate_record_request(request),
-         :ok <- ensure_upsert_serializable(connection, request, opts),
+         :ok <- require_current_upsert_target(connection, request, opts),
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              request.predicate,
@@ -2056,13 +2057,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
          query =
            "SELECT #{selected} FROM #{quote_relation(request.relation)} " <>
              "WHERE (#{predicate.text})#{owner.text}" <> record_lock(request),
-         {:ok, result} <-
-           execute_candidate_query(connection, query, predicate.params ++ owner.params, opts),
+         load = fn ->
+           execute_candidate_query(connection, query, predicate.params ++ owner.params, opts)
+         end,
+         {:ok, result} <- load_upsert_target(connection, request, load, opts),
          {:ok, values, exists?} <- record_state_values(result, request) do
-      protection = if request.operation in [:upsert, "upsert"], do: :serializable, else: :locked
-
-      {:ok,
-       %RecordState{values: values, complete?: true, protection: protection, exists?: exists?}}
+      {:ok, %RecordState{values: values, complete?: true, protection: :locked, exists?: exists?}}
     end
   end
 
@@ -2407,24 +2407,50 @@ defmodule SelectoDBPostgreSQL.Adapter do
     with {:ok, values} <- exactly_one_record(result, request), do: {:ok, values, true}
   end
 
-  # An absent conflict target has no row lock. Serializable isolation gives the
-  # branch decision its required predicate protection: a competing insert or
-  # update causes PostgreSQL to abort one transaction instead of committing an
-  # unchecked upsert branch.
-  defp ensure_upsert_serializable(connection, %RecordRequest{operation: operation}, opts)
-       when operation in [:upsert, "upsert"] do
+  # A lock on a parent does not renew the snapshot of a REPEATABLE READ transaction,
+  # so the rows read after it may lack those that the last holder has committed.
+  defp require_current_rows(connection, opts) do
     case execute_candidate_query(
            connection,
-           "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+           "SELECT pg_catalog.current_setting('transaction_isolation')",
            [],
            opts
          ) do
-      {:ok, _result} -> :ok
-      {:error, error} -> {:error, error}
+      {:ok, %{rows: [[isolation]]}} when isolation in ["read committed", "serializable"] ->
+        :ok
+
+      {:ok, _result} ->
+        {:error,
+         Error.new(
+           :validation,
+           "a REPEATABLE READ transaction cannot check the current rows of a collection",
+           details: %{code: :required_data_rule_pending}
+         )}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
-  defp ensure_upsert_serializable(_connection, _request, _opts), do: :ok
+  defp require_current_upsert_target(connection, %RecordRequest{operation: operation}, opts)
+       when operation in [:upsert, "upsert"],
+       do: require_current_rows(connection, opts)
+
+  defp require_current_upsert_target(_connection, _request, _opts), do: :ok
+
+  # An absent conflict target has no row to lock. The lock on its table waits for the
+  # writes that have begun and holds off others until the transaction ends, and the
+  # target is read once more under it.
+  defp load_upsert_target(connection, %RecordRequest{operation: operation} = request, load, opts)
+       when operation in [:upsert, "upsert"] do
+    lock = "LOCK TABLE #{quote_relation(request.relation)} IN SHARE ROW EXCLUSIVE MODE"
+
+    with {:ok, %{rows: []}} <- load.(),
+         {:ok, _locked} <- execute_candidate_query(connection, lock, [], opts),
+         do: load.()
+  end
+
+  defp load_upsert_target(_connection, _request, load, _opts), do: load.()
 
   defp candidate_fields(request) do
     (request.fields ++ request.identity_fields)
@@ -2671,7 +2697,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
   end
 
   @shared_key_lock "SELECT CAST(pg_catalog.pg_advisory_xact_lock(" <>
-                     "pg_catalog.hashtextextended($1, 0)) AS pg_catalog.text)"
+                     "pg_catalog.hashtextextended($1, 0)) AS pg_catalog.text), " <>
+                     "pg_catalog.current_setting('transaction_isolation')"
 
   defp execute_write_command(connection, %Command{} = command, opts) do
     key = ReferenceGuards.generated_key(command)
@@ -2717,14 +2744,27 @@ defmodule SelectoDBPostgreSQL.Adapter do
   # A row of the same key in the other table is no conflict to PostgreSQL, so two
   # transactions would each pass the check that the other one's row fails. The lock is
   # taken in a statement of its own: under READ COMMITTED, the one that checks then
-  # sees what its holder has committed.
+  # sees what its holder has committed. In a host's REPEATABLE READ transaction it would
+  # not, so the write is refused.
   defp lock_shared_keys(connection, command, opts) do
     command
     |> ReferenceGuards.lock_names(opts)
     |> Enum.reduce_while(:ok, fn name, :ok ->
       case execute_statement(connection, @shared_key_lock, ["selecto shared key " <> name], opts) do
-        {:ok, _result} -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, write_error(:execution_failed, reason)}}
+        {:ok, %{rows: [[_lock, isolation]]}} when isolation != "repeatable read" ->
+          {:cont, :ok}
+
+        {:ok, _result} ->
+          {:halt,
+           {:error,
+            Error.new(
+              :query_enforcement,
+              "a REPEATABLE READ transaction cannot check a key that another table shares",
+              details: %{code: :query_rule_not_evaluable}
+            )}}
+
+        {:error, reason} ->
+          {:halt, {:error, write_error(:execution_failed, reason)}}
       end
     end)
   end
