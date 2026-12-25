@@ -209,4 +209,42 @@ defmodule SelectoDBPostgreSQL.DateDurationsTest do
 
     assert values(query) == [25.0]
   end
+
+  # In Havana the clock went from 01:00 back to 00:00 on 2025-11-02.
+  test "a day beside an instant starts at its first midnight", %{conn: conn} do
+    sql!(conn, "DELETE FROM clock_spans")
+
+    for {id, starts, moment} <- [
+          {1, "2025-11-01", "2025-11-02 03:59:59"},
+          {2, "2025-11-02", "2025-11-02 04:30:00"},
+          {3, "2025-11-03", "2025-11-02 05:30:00"}
+        ] do
+      sql!(
+        conn,
+        "INSERT INTO clock_spans (id, starts, ended, stored) VALUES (#{id}, '#{starts}', " <>
+          "TIMESTAMP '#{moment}' AT TIME ZONE 'UTC', '#{moment}')"
+      )
+    end
+
+    ids = fn filter, zone ->
+      query = conn |> query(["literal", 1, "integer"], zone) |> Selecto.filter(filter)
+      assert {:ok, {rows, _, _}} = Selecto.execute(query, analyze_complexity: false)
+      Enum.map(rows, &hd/1)
+    end
+
+    for {session, zone} <- [{"Asia/Tokyo", "America/Havana"}, {"America/Havana", nil}],
+        column = "ended",
+        {condition, wanted} <- [
+          {{:gte, "2025-11-02"}, [2, 3]},
+          {{:gte, ~D[2025-11-02]}, [2, 3]},
+          {{:lt, "2025-11-02"}, [1]},
+          {{:gte, "2025-11-01"}, [1, 2, 3]},
+          # A time of day is the later of the two.
+          {{:gte, "2025-11-02 00:00:00"}, [3]}
+        ] do
+      session(conn, session)
+      name = {session, zone, column, condition}
+      assert {name, ids.({column, condition}, zone)} == {name, wanted}
+    end
+  end
 end
