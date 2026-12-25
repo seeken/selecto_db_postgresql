@@ -2055,7 +2055,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, owner} <- record_owner(connection, request, length(predicate.params), opts),
          query =
            "SELECT #{selected} FROM #{quote_relation(request.relation)} " <>
-             "WHERE (#{predicate.text})#{owner.text} FOR UPDATE",
+             "WHERE (#{predicate.text})#{owner.text}" <> record_lock(request),
          {:ok, result} <-
            execute_candidate_query(connection, query, predicate.params ++ owner.params, opts),
          {:ok, values, exists?} <- record_state_values(result, request) do
@@ -2072,6 +2072,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
        details: %{actual: request}
      )}
   end
+
+  # A preview only looks at the row, also where it may not write.
+  defp record_lock(%{lock: false}), do: ""
+  defp record_lock(_request), do: " FOR UPDATE"
 
   # A nested child is looked up under the parent that its graph names. By its own
   # key alone, the child of a parent outside the write's limits would be locked,

@@ -3,6 +3,10 @@
 Unreleased
 ----------
 
+- An action that a person has to confirm (`docs/confirmation.md` in `selecto`) is compared,
+  row by row, with what they were shown, and its preview reads the rows without a lock, so
+  it also works on a read-only connection. Needs the matching `selecto`.
+
 - Security: Postgrex is locked at 0.23.1, which refuses a decimal with a huge exponent
   instead of spending the CPU on it (CVE-2026-139965). The 0.23 series is supported from
   that version on, and 0.22 from 0.22.4 on, before which Postgrex has SQL injections of

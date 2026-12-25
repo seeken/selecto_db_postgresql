@@ -71,6 +71,21 @@ defmodule SelectoDBPostgreSQL.CoDomainTest do
              Selecto.CoDomain.lookup(source_domain(), target(:compile_only), :carriers, "---")
   end
 
+  test "a strict target ranks a lookup, also with a declared configuration" do
+    strict =
+      Selecto.configure!(target_domain(), Context.new(Adapter, :compile_only), mode: :strict)
+
+    configured =
+      put_in(source_domain(), [:co_domains, :carriers, :search, :configuration], "simple")
+
+    for source <- [source_domain(), configured] do
+      plan = Selecto.CoDomain.plan(source, strict, :carriers, "Den", limit: 5)
+      {sql, params} = Selecto.to_sql(plan.query)
+      assert String.downcase(sql) =~ "order by ts_rank"
+      assert 7 in params
+    end
+  end
+
   test "lookup rejects missing projection fields and excessive request bounds" do
     for text <- ["", String.duplicate("a", 201), <<0>>] do
       assert_raise ArgumentError, fn ->
