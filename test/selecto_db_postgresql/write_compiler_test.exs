@@ -4,8 +4,11 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
   alias Selecto.Write.{Batch, Command, Error}
   alias SelectoDBPostgreSQL.Adapter
 
+  # A handler gets the events of the tests that run beside this one too. They come in the
+  # process that writes.
   def handle_transaction_event(event, measurements, metadata, test_pid) do
-    send(test_pid, {:transaction_telemetry, event, measurements, metadata})
+    if self() == test_pid,
+      do: send(test_pid, {:transaction_telemetry, event, measurements, metadata})
   end
 
   defmodule EctoTransactionProbeRepo do
