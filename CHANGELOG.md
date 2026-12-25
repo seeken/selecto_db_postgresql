@@ -17,6 +17,10 @@ Unreleased
   table has a tenant column, alone, with a foreign key of its own or as part of the other
   two. `:tenant_field` names the column, `tenant_id` by default. Before, that association
   was missing from a generated domain.
+- Security: tenants are compared exactly. In a `citext` tenant column, or one with a
+  nondeterministic collation, tenants `a` and `A` could read, change and delete each other's
+  rows. Store and bind one spelling of a tenant id. The SQL of a text tenant is longer; declare
+  an integer or uuid tenant by its type, and it stays as it was. Needs the matching `selecto`.
 
 - Breaking: an update that only the guard of a reference keeps from its rows is a
   `:cardinality_mismatch`, whatever count was expected. Before, it was a success with no rows

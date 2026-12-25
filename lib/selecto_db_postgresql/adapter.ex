@@ -2020,7 +2020,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              request.parent_command.predicate,
-             with_session_zone([context: request.context], connection)
+             candidate_opts(request.parent_command, request.context, connection)
            ),
          parent_query =
            "SELECT #{quote_identifier(request.parent_key)} FROM " <>
@@ -2065,7 +2065,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              request.predicate,
-             with_session_zone([context: request.context], connection)
+             candidate_opts(request, request.context, connection)
            ),
          fields = request.fields |> Enum.map(&to_string/1) |> Enum.uniq() |> Enum.sort(),
          selected = Enum.map_join(fields, ", ", &quote_identifier/1),
@@ -2116,7 +2116,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              parent.predicate,
-             with_session_zone([context: request.context], connection)
+             candidate_opts(parent, request.context, connection)
            ),
          query =
            "SELECT #{quote_identifier(parent_key)} FROM #{quote_relation(parent.relation)} " <>
@@ -2225,7 +2225,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              root_command.predicate,
-             with_session_zone([context: Keyword.get(opts, :context, %{})], connection)
+             candidate_opts(root_command, Keyword.get(opts, :context, %{}), connection)
            ),
          query =
            "SELECT #{quote_identifier(parent_key)} FROM #{quote_relation(root_command.relation)} " <>
@@ -2474,6 +2474,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
     |> Enum.uniq()
     |> Enum.sort()
   end
+
+  defp candidate_opts(command, context, connection),
+    do: WriteCompiler.predicate_opts(command, with_session_zone([context: context], connection))
 
   defp candidate_association(%{association: nil}, _connection),
     do: {:ok, %{text: "TRUE", params: []}}
@@ -2959,11 +2962,13 @@ defmodule SelectoDBPostgreSQL.Adapter do
         execute_checked_statement(connection, command, statement, opts)
 
       {:post_image, command} ->
+        predicate_opts = WriteCompiler.predicate_opts(command, opts)
+
         with {:ok, checked} <-
                PostImage.returning(
                  statement,
                  command,
-                 &WriteCompiler.compile_predicate(&1, opts, &2),
+                 &WriteCompiler.compile_predicate(&1, predicate_opts, &2),
                  opts
                ),
              {:ok, result} <- execute_checked_statement(connection, command, checked, opts) do
@@ -3172,7 +3177,8 @@ defmodule SelectoDBPostgreSQL.Adapter do
       :materialized_view_refresh_concurrently,
       :projection_sum,
       :execute_timeout,
-      :exact_instant_comparisons
+      :exact_instant_comparisons,
+      :exact_tenant_compare
     ]
   end
 

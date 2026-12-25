@@ -1,6 +1,7 @@
 defmodule SelectoDBPostgreSQL.WriteCompilerTest do
   use ExUnit.Case, async: true
 
+  alias Selecto.Builder.ExactCompare
   alias Selecto.Write.{Batch, Command, Error}
   alias SelectoDBPostgreSQL.Adapter
 
@@ -322,10 +323,13 @@ defmodule SelectoDBPostgreSQL.WriteCompilerTest do
              "INSERT INTO items (\"name\", account_id) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = $3)"
   end
 
+  defp same_tenant(value),
+    do: ExactCompare.write_equality("selecto_fk_parent.tenant_id", value, :postgresql_guarded)
+
   test "a foreign-key guard takes one tenant or several" do
     for {tenants, scope, params} <- [
-          {7, "selecto_fk_parent.tenant_id = $3)", [42, 42, 7]},
-          {[7, 8], "(selecto_fk_parent.tenant_id = $3 OR selecto_fk_parent.tenant_id = $4))",
+          {7, same_tenant("$3") <> ")", [42, 42, 7]},
+          {[7, 8], "(" <> same_tenant("$3") <> " OR " <> same_tenant("$4") <> "))",
            [42, 42, 7, 8]}
         ] do
       guard = %{

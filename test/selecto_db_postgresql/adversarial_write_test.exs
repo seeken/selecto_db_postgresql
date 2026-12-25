@@ -10,6 +10,14 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteTest do
   alias Selecto.Write.{Command, Error}
   alias SelectoDBPostgreSQL.Adapter
 
+  defp same_tenant(value) do
+    Selecto.Builder.ExactCompare.write_equality(
+      "selecto_fk_parent.tenant_id",
+      value,
+      :postgresql_guarded
+    )
+  end
+
   describe "S3 tenant-scoped foreign-key guards" do
     test "a guard with a tenant field also binds the referenced row's tenant" do
       command =
@@ -32,7 +40,7 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteTest do
                ~s|INSERT INTO tasks (project_id) SELECT $1 WHERE EXISTS | <>
                  ~s|(SELECT 1 FROM projects AS selecto_fk_parent | <>
                  ~s|WHERE selecto_fk_parent.id = $2 | <>
-                 ~s|AND selecto_fk_parent.tenant_id = $3)|
+                 ~s|AND #{same_tenant("$3")})|
     end
 
     test "an update guard carries its tenant after the predicate parameters" do
@@ -53,7 +61,7 @@ defmodule SelectoDBPostgreSQL.AdversarialWriteTest do
                Adapter.preview_write(:unused, command)
 
       assert sql =~
-               ~s|WHERE (id = $2 AND tenant_id = $3) AND EXISTS (SELECT 1 FROM projects AS selecto_fk_parent WHERE selecto_fk_parent.id = $4 AND selecto_fk_parent.tenant_id = $5)|
+               ~s|WHERE (id = $2 AND tenant_id = $3) AND EXISTS (SELECT 1 FROM projects AS selecto_fk_parent WHERE selecto_fk_parent.id = $4 AND #{same_tenant("$5")})|
     end
 
     test "a tenant guard without a tenant value fails closed" do

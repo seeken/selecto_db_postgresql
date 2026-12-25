@@ -1,6 +1,7 @@
 defmodule SelectoDBPostgreSQL.WriteCompiler do
   @moduledoc false
 
+  alias Selecto.Builder.ExactCompare
   alias Selecto.DecimalText
   alias Selecto.SQL.TypedParam
 
@@ -84,10 +85,20 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   defp write_opts(command, opts) do
     field_types = normalize_field_types(Map.get(command.metadata, :field_types, %{}))
 
-    opts
+    command
+    |> predicate_opts(opts)
     |> Keyword.put(:write_field_types, field_types)
     |> Keyword.put(:tenant_fields, tenant_fields(command.metadata))
     |> Keyword.put(:mutation_field_types, field_types)
+  end
+
+  @doc false
+  # The options for the predicate of a command, or of a request for its stored row.
+  # Tenant and site columns compare by their bytes in it (Selecto.Builder.ExactCompare).
+  def predicate_opts(%{metadata: metadata}, opts) do
+    opts
+    |> Keyword.put(:exact_fields, ExactCompare.write_fields(metadata))
+    |> Keyword.put(:caller_predicates, Map.get(metadata, :caller_predicates, []))
   end
 
   defp normalize_field_types(field_types) when map_size(field_types) == 0, do: %{}
@@ -144,7 +155,12 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
              compile_foreign_key_guards(command.metadata, assignments, length(params)) do
         conflict_action = compile_conflict_action(update_assignments)
         offset = length(params) + length(guards.params)
-        {condition, condition_params} = conflict_condition(command, offset)
+
+        {condition, condition_params} =
+          if update_assignments == [],
+            do: {"", []},
+            else: conflict_condition(command, opts, offset)
+
         values_clause = guarded_values_clause(values, guards.text)
 
         {:ok,
@@ -159,16 +175,32 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
-  defp conflict_condition(command, offset) do
-    case ReferenceConditions.conflict(
-           command,
-           SelectoDBPostgreSQL.Adapter,
-           &guard_tenant/3,
-           offset
-         ) do
-      nil -> {"", []}
-      {text, params} -> {" WHERE " <> text, params}
-    end
+  # A unique index finds "a" for "A" where the column's collation ignores case. That row
+  # is another tenant's: it is updated only if its tenant is exactly the new one.
+  defp conflict_condition(command, opts, offset) do
+    exact =
+      for field <- List.wrap(command.metadata[:conflict_target]), exact_field?(field, opts) do
+        column = quote_identifier(field)
+
+        "#{quote_relation(command.relation)}.#{column}"
+        |> ExactCompare.same_bytes("EXCLUDED.#{column}", :postgresql_guarded)
+        |> IO.iodata_to_binary()
+      end
+
+    {conditions, params} =
+      case ReferenceConditions.conflict(
+             command,
+             SelectoDBPostgreSQL.Adapter,
+             &guard_tenant/3,
+             offset
+           ) do
+        nil -> {exact, []}
+        {text, params} -> {exact ++ [text], params}
+      end
+
+    if conditions == [],
+      do: {"", []},
+      else: {" WHERE " <> Enum.join(conditions, " AND "), params}
   end
 
   defp guarded_values_clause(values, nil), do: "VALUES (#{Enum.join(values, ", ")})"
@@ -366,7 +398,7 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
         {:ok, nil}
 
       {{:ok, tenant_field}, tenant_value} when not is_nil(tenant_value) ->
-        if field_ref?(tenant_field), do: {:ok, {tenant_field, tenant_value}}, else: :error
+        if field_ref?(tenant_field), do: {:ok, {tenant_field, guard}}, else: :error
 
       _invalid ->
         :error
@@ -383,12 +415,12 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
          relation,
          target_field,
          value,
-         {tenant_field, tenant},
+         {tenant_field, guard},
          offset
        ) do
     alias_name = quote_identifier("selecto_fk_parent")
     tenant_column = "#{alias_name}.#{quote_identifier(tenant_field)}"
-    {scope, tenants} = guard_tenant(%{tenant_value: tenant}, tenant_column, offset + 1)
+    {scope, tenants} = guard_tenant(guard, tenant_column, offset + 1)
 
     {guard_exists(
        presence,
@@ -400,13 +432,18 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   @doc false
   # The tenant column of a referenced row, held to the tenants of a guard.
-  def guard_tenant(%{tenant_value: tenant}, column, offset) do
+  def guard_tenant(%{tenant_value: tenant} = guard, column, offset) do
     tenants = List.wrap(tenant)
+    exact? = Map.get(guard, :tenant_exact, true) in [true, :server]
 
     text =
       tenants
       |> Enum.with_index(offset + 1)
-      |> Enum.map(fn {_tenant, index} -> guard_equality(column, "$#{index}") end)
+      |> Enum.map(fn {_tenant, index} ->
+        if exact?,
+          do: ExactCompare.write_equality(column, "$#{index}", :postgresql_guarded),
+          else: guard_equality(column, "$#{index}")
+      end)
       |> any_of()
 
     {text, tenants}
@@ -445,22 +482,34 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   defp field_ref?(_), do: false
 
   @doc false
-  def compile_predicate(predicate, opts \\ [], offset \\ 0)
+  # The caller's own conditions (`metadata.caller_predicates`) keep the column's
+  # collation, as in a read, beside the host's on the same column.
+  def compile_predicate(predicate, opts \\ [], offset \\ 0) do
+    opts =
+      if predicate in Keyword.get(opts, :caller_predicates, []),
+        do: Keyword.put(opts, :exact_fields, []),
+        else: opts
 
-  def compile_predicate({:and, predicates}, opts, offset) when is_list(predicates),
+    compile_condition(predicate, opts, offset)
+  end
+
+  defp compile_condition({:and, predicates}, opts, offset) when is_list(predicates),
     do: compile_predicate_list(predicates, " AND ", opts, offset)
 
-  def compile_predicate({:or, predicates}, opts, offset) when is_list(predicates),
+  defp compile_condition({:or, predicates}, opts, offset) when is_list(predicates),
     do: compile_predicate_list(predicates, " OR ", opts, offset)
 
-  def compile_predicate({:not, predicate}, opts, offset) do
+  defp compile_condition({:not, predicate}, opts, offset) do
+    # Under a negation the exact form of = and IN would admit rows, not refuse them.
+    opts = Keyword.update(opts, :negated, true, &not/1)
+
     with {:ok, compiled} <- compile_predicate(predicate, opts, offset) do
       {:ok, %{text: "NOT (#{compiled.text})", params: compiled.params}}
     end
   end
 
-  def compile_predicate({:in, {:field, field}, values}, opts, offset)
-      when is_list(values) and values != [] do
+  defp compile_condition({:in, {:field, field}, values}, opts, offset)
+       when is_list(values) and values != [] do
     opts = with_known_zone(opts, values)
 
     values
@@ -479,7 +528,20 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
       {:ok, texts, params, _next_offset} ->
         texts = :lists.reverse(texts)
 
-        text = "#{quote_field(field, opts)} IN (#{Enum.join(texts, ", ")})"
+        column = quote_field(field, opts)
+        text = "#{column} IN (#{Enum.join(texts, ", ")})"
+
+        text =
+          if exact_condition?(field, opts) do
+            same =
+              Enum.zip_with(texts, values, fn text, value ->
+                ExactCompare.same_member(column, text, value, :postgresql_guarded)
+              end)
+
+            "(#{text} AND (#{Enum.intersperse(same, " OR ")}))"
+          else
+            text
+          end
 
         {:ok, %{text: text, params: :lists.reverse(params)}}
 
@@ -488,23 +550,33 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     end
   end
 
-  def compile_predicate({operator, {:field, field}, value}, opts, offset)
-      when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
+  defp compile_condition({operator, {:field, field}, value}, opts, offset)
+       when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
     with {:ok, compiled_value} <- compile_identity_value(field, value, opts, offset) do
       operator_text = %{eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<="}[operator]
 
-      text = "#{quote_field(field, opts)} #{operator_text} #{compiled_value.text}"
+      column = quote_field(field, opts)
+
+      text =
+        if operator in [:eq, :neq] and
+             (exact_condition?(field, opts, operator == :neq) or
+                exact_value_field?(value, opts, operator == :neq)) do
+          exact = ExactCompare.write_equality(column, compiled_value.text, :postgresql_guarded)
+          if operator == :eq, do: exact, else: "NOT " <> exact
+        else
+          "#{column} #{operator_text} #{compiled_value.text}"
+        end
 
       {:ok, %{text: text, params: compiled_value.params}}
     end
   end
 
-  def compile_predicate({:member, {:field, field}, members}, opts, offset),
+  defp compile_condition({:member, {:field, field}, members}, opts, offset),
     do:
       {:ok,
        Members.condition(members, quote_field(field, opts), SelectoDBPostgreSQL.Adapter, offset)}
 
-  def compile_predicate({:associated, association}, opts, offset) do
+  defp compile_condition({:associated, association}, opts, offset) do
     AssociationRows.condition(
       association,
       SelectoDBPostgreSQL.Adapter,
@@ -514,18 +586,30 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     )
   end
 
-  def compile_predicate({:is_null, {:field, field}}, opts, _offset),
+  defp compile_condition({:is_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}
 
-  def compile_predicate({:not_null, {:field, field}}, opts, _offset),
+  defp compile_condition({:not_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NOT NULL", params: []}}
 
-  def compile_predicate(predicate, _opts, _offset) do
+  defp compile_condition(predicate, _opts, _offset) do
     {:error,
      Error.new(:invalid_predicate, "unsupported portable PostgreSQL predicate",
        details: %{predicate: predicate}
      )}
   end
+
+  defp exact_field?(field, opts), do: to_string(field) in Keyword.get(opts, :exact_fields, [])
+
+  # Whether an equality or a list compares the bytes of the column, != with `negated?`: only
+  # where a match admits a row. A limit of the host may only get narrower.
+  defp exact_condition?(field, opts, negated? \\ false),
+    do: Keyword.get(opts, :negated, false) == negated? and exact_field?(field, opts)
+
+  defp exact_value_field?({:field, field}, opts, negated?),
+    do: exact_condition?(field, opts, negated?)
+
+  defp exact_value_field?(_value, _opts, _negated?), do: false
 
   defp compile_predicate_list([], _separator, _opts, _offset) do
     {:error, Error.new(:invalid_predicate, "boolean predicate groups must not be empty")}

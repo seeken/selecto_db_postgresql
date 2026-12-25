@@ -138,7 +138,9 @@ defmodule SelectoDBPostgreSQL.GraphCompiler do
          {:ok, ownership} <-
            WriteCompiler.compile_predicate(
              node.sync_predicate,
-             Keyword.put(opts, :predicate_relation_alias, "target"),
+             hd(node.rows).command
+             |> WriteCompiler.predicate_opts(opts)
+             |> Keyword.put(:predicate_relation_alias, "target"),
              length(source.params)
            ),
          {:ok, returning_fields} <- returning_fields(node.rows) do

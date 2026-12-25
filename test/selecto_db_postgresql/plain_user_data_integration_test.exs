@@ -76,7 +76,7 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
     for {guard, id} <- [
           {guard, 1},
-          {Map.merge(guard, %{tenant_field: :tenant, tenant_value: "TENANT"}), 2}
+          {Map.merge(guard, %{tenant_field: :tenant, tenant_value: "Tenant"}), 2}
         ],
         operation <- [:insert, :update, :upsert] do
       assignments = [%{field: :parent_code, value: {:literal, "PARENT"}}]
@@ -102,6 +102,25 @@ defmodule SelectoDBPostgreSQL.PlainUserDataIntegrationTest do
 
       assert {:ok, %{affected_rows: 1}} = Adapter.execute_write_unsafe(c, command)
     end
+
+    # The tenant of the referenced row is compared exactly.
+    {:ok, command} =
+      Command.new(%{
+        operation: :insert,
+        relation: "pg_temp.plain_children",
+        assignments: [
+          %{field: :id, value: {:literal, 3}},
+          %{field: :parent_code, value: {:literal, "PARENT"}}
+        ],
+        expected_cardinality: {:exactly, 1},
+        metadata: %{
+          foreign_key_guards: [
+            Map.merge(guard, %{tenant_field: :tenant, tenant_value: "TENANT"})
+          ]
+        }
+      })
+
+    assert {:error, %{type: :cardinality_mismatch}} = Adapter.execute_write_unsafe(c, command)
 
     assert {:ok, %{rows: [[0, "PARENT"], [1, "PARENT"], [2, "PARENT"]]}} =
              Adapter.execute(c, "SELECT id, parent_code FROM plain_children ORDER BY id", [], [])
