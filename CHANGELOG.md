@@ -3,6 +3,10 @@
 Unreleased
 ----------
 
+- Breaking: an update that only the guard of a reference keeps from its rows is a
+  `:cardinality_mismatch`, whatever count was expected. Before, it was a success with no rows
+  if none was expected. Needs the matching `selecto`.
+
 - An action that a person has to confirm (`docs/confirmation.md` in `selecto`) is compared,
   row by row, with what they were shown, and its preview reads the rows without a lock, so
   it also works on a read-only connection. Needs the matching `selecto`.

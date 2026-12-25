@@ -1680,7 +1680,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       graph_domain_inference: true,
       native_rule_candidates: true,
       mutation_expressions: true,
-      reference_conditions: true,
+      reference_conditions: Selecto.Write.ReferenceConditions.kinds(),
       native_constraint_mapping: true,
       returning: true,
       generated_keys: :returning,
@@ -2723,10 +2723,14 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp check_key(connection, command, opts) do
     with :ok <- lock_shared_keys(connection, command, opts),
          {:ok, opts} <- write_options(connection, command, opts),
-         {:ok, statement} <- WriteCompiler.compile_key_check(command, opts),
-         {:ok, %{rows: [[allowed]]}} <-
+         do: answer(connection, WriteCompiler.compile_key_check(command, opts), opts)
+  end
+
+  defp answer(connection, statement, opts) do
+    with {:ok, statement} <- statement,
+         {:ok, %{rows: [[answer]]}} <-
            execute_statement(connection, statement.text, statement.params, opts) do
-      {:ok, allowed == true}
+      {:ok, answer == true}
     else
       {:error, %Error{}} = error ->
         error
@@ -2778,7 +2782,11 @@ defmodule SelectoDBPostgreSQL.Adapter do
          {:ok, lock} <- WriteCompiler.compile_lock(command, opts),
          :ok <- lock_rows(connection, lock, opts),
          {:ok, query_result} <- execute_guarded_statement(connection, command, statement, opts),
-         {:ok, affected_rows} <- enforce_cardinality(command, query_result) do
+         {:ok, affected_rows} <- enforce_cardinality(command, query_result),
+         :ok <-
+           ReferenceGuards.written(command, affected_rows, fn ->
+             answer(connection, WriteCompiler.compile_match(command, opts), opts)
+           end) do
       reference_only? = Map.get(command.metadata, :reference_only) == true
 
       {:ok,

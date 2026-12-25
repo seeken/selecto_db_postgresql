@@ -66,6 +66,21 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
          do: {:ok, %{text: "SELECT (#{guards.text})", params: guards.params}}
   end
 
+  @doc false
+  # Whether an update finds a row, for one whose guards let it write none.
+  def compile_match(%Command{} = command, opts) do
+    opts = write_opts(command, opts)
+
+    with {:ok, predicate} <- compile_predicate(command.predicate, opts, 0) do
+      {:ok,
+       %{
+         text:
+           "SELECT EXISTS (SELECT 1 FROM #{quote_relation(command.relation)} WHERE #{predicate.text})",
+         params: predicate.params
+       }}
+    end
+  end
+
   defp write_opts(command, opts) do
     field_types = normalize_field_types(Map.get(command.metadata, :field_types, %{}))
 
