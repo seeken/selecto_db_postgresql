@@ -154,17 +154,30 @@ defmodule SelectoDBPostgreSQL.SharedReferenceTest do
         Task.async(fn ->
           Adapter.transaction(db, fn tx ->
             assert {:ok, _result} = insert.(users, tx, 8, %{"id" => key})
-            send(test, :written)
+            [[pid]] = sql(tx, "SELECT pg_backend_pid()")
+            send(test, {:written, pid})
             receive do: (:commit -> {:ok, :committed})
           end)
         end)
 
-      assert_receive :written, 5_000
-      other = Task.async(fn -> insert.(profiles(), db, 7, Map.put(row, "bio", "b")) end)
-      # The other write waits, or has already gone past the open one.
-      Process.sleep(300)
-      send(holder.pid, :commit)
-      Task.await(holder)
+      assert_receive {:written, owner}, 5_000
+
+      other =
+        Task.async(fn ->
+          DBConnection.run(db, fn conn ->
+            [[pid]] = sql(conn, "SELECT pg_backend_pid()")
+            send(test, {:writing, pid})
+            insert.(profiles(), conn, 7, Map.put(row, "bio", "b"))
+          end)
+        end)
+
+      try do
+        assert_receive {:writing, peer}, 5_000
+        PostgreSQLWait.await_lock(db, owner, peer)
+      after
+        send(holder.pid, :commit)
+        Task.await(holder)
+      end
 
       assert {^key, {:error, %{type: :cardinality_mismatch}}} = {key, Task.await(other)}
       assert sql(db, "SELECT id FROM profiles") == []

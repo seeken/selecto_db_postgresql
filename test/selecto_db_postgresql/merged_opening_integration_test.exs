@@ -163,9 +163,9 @@ defmodule SelectoDBPostgreSQL.MergedOpeningIntegrationTest do
 
   test "server timeout cancels the read and leaves an idle reusable session", %{c: c} do
     assert {:error, %Postgrex.Error{postgres: %{code: :query_canceled}}} =
-             Adapter.execute(c, "SELECT pg_catalog.pg_sleep(1)", [],
+             Adapter.execute(c, "SELECT pg_catalog.pg_sleep(5)", [],
                selecto_read: true,
-               timeout: 50
+               timeout: 1_000
              )
 
     assert status(c) == :idle

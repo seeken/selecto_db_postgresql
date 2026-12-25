@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export only bounded counts and fixed failure labels from guest-local output."""
+"""Export bounded counts, failure labels and failed test names from guest-local output."""
 import hashlib
 import json
 import pathlib
@@ -86,7 +86,38 @@ def summary(stage, text, auxiliary=None):
     return result
 
 
-def failure(stage, code, phase, text):
+# Only test headings, never the following assertion, stack or diagnostics.
+FAILED_TEST = re.compile(
+    r"\d+\) test (.+ \([A-Z][\w.]*\))"               # ExUnit
+    r"|--- FAIL: (\S+) \([0-9.]+s\)"                # go test
+    r"|✖ (.+?) \([0-9.]+m?s\)"                      # node --test
+    r"|not ok \d+ - (.+?)(?: # time=[0-9.]+ms)?"   # TAP
+    r"|# +Failed test +'(.+)'"                      # prove
+    r"|(\S+\.t) +\(Wstat: .* Failed: [1-9]\d*\)"
+)
+
+
+def failed_tests(lines):
+    names = []
+    for line in lines:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        match = FAILED_TEST.fullmatch(line)
+        if not match:
+            continue
+        name = match[match.lastindex]
+        if not re.fullmatch(r"[\w .,'():;/?!\[\]#-]+", name, re.ASCII) or "://" in name:
+            continue
+        if re.search(r"(?i)\b(?:bearer |password:|token:|authorization:)", name):
+            continue
+        name = name[:160]
+        if name not in names:
+            names.append(name)
+            if len(names) == 16:
+                break
+    return names
+
+
+def failure(stage, code, phase, text, lines=None):
     if stage not in STAGES or phase not in {"command", "evidence_validation"}:
         raise ValueError("unknown failure stage")
     classification = "evidence_validation" if phase == "evidence_validation" else "unclassified_tool_failure"
@@ -105,14 +136,22 @@ def failure(stage, code, phase, text):
             if any(needle in lowered for needle in needles):
                 classification = label
                 break
-    return dict(schema="selecto.postgresql-ci-stage.v1", stage=stage, status="failed", exit_code=int(code), phase=phase, classification=classification)
+    result = dict(schema="selecto.postgresql-ci-stage.v1", stage=stage, status="failed", exit_code=int(code), phase=phase, classification=classification)
+    if stage in {"precommit", "live"}:
+        result["failed_tests"] = failed_tests(lines if lines is not None else text.splitlines())
+    return result
 
 
 if __name__ == "__main__":
     mode, stage, raw_path, output_path, *arguments = sys.argv[1:]
-    text = pathlib.Path(raw_path).read_bytes()[-4194304:].decode("utf-8", errors="replace")
+    raw = pathlib.Path(raw_path)
+    with raw.open("rb") as stream:
+        stream.seek(max(0, raw.stat().st_size - 4194304))
+        text = stream.read().decode("utf-8", errors="replace")
     if mode == "failure":
-        result = failure(stage, arguments[0], arguments[1], text)
+        # A long diagnostic can push the test heading out of the summary tail.
+        with raw.open(encoding="utf-8", errors="replace") as lines:
+            result = failure(stage, arguments[0], arguments[1], text, lines)
     elif mode == "summary":
         auxiliary = json.loads(pathlib.Path(arguments[0]).read_text()) if stage == "verify_sql" else arguments[0] if arguments else None
         result = summary(stage, text, auxiliary)

@@ -130,18 +130,30 @@ defmodule SelectoDBPostgreSQL.ExtensionOperatorIntegrationTest do
         "CREATE FUNCTION tg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$"
       ],
       fn a, c ->
-        # A slow read in session A; session B commits the trigger meanwhile.
+        # Hold the read inside its statement until the trigger has committed.
+        [[holder]] = exec!(a, "SELECT pg_backend_pid()").rows
+        [[reader]] = exec!(c, "SELECT pg_backend_pid()").rows
+        exec!(a, "SELECT pg_advisory_lock(61)::text")
+
         slow =
           Task.async(fn ->
-            Adapter.execute(c, "SELECT count(*), max(pg_sleep(0.6)::text) FROM public.r", [],
+            Adapter.execute(
+              c,
+              "SELECT count(*), pg_advisory_xact_lock(61)::text FROM public.r",
+              [],
               selecto_read: true,
-              timeout: 5_000
+              timeout: 15_000
             )
           end)
 
-        Process.sleep(200)
-        exec!(a, trigger)
-        assert {:ok, %{rows: [[5, _]]}} = Task.await(slow, 6_000)
+        try do
+          PostgreSQLWait.await_lock(a, holder, reader)
+          exec!(a, trigger)
+        after
+          exec!(a, "SELECT pg_advisory_unlock(61)")
+        end
+
+        assert {:ok, %{rows: [[5, _]]}} = Task.await(slow, 10_000)
         exec!(a, "DROP TRIGGER r61 ON other")
 
         # A stream, batch by batch, across the same commit.

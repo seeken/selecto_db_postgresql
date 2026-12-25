@@ -62,6 +62,42 @@ class Boundaries(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.summary("precommit", incomplete)
 
+    def test_failed_test_headings_only(self):
+        outputs = [
+            ("  1) test reads the session's zone (ClockTest)\n     test/clock_test.exs:13\n",
+             "reads the session's zone (ClockTest)"),
+            ("    --- FAIL: TestWrite/site (0.01s)\nFAIL\tstore\t0.02s\n", "TestWrite/site"),
+            ("\x1b[31m✖ keeps totals (2.75ms)\x1b[0m\nℹ fail 1\n", "keeps totals"),
+            ("TAP version 13\nnot ok 3 - reads rows\n  ---\n", "reads rows"),
+            ("#   Failed test 'writes once'\n#   at t/write.t line 9.\nnot ok 1 - writes once\n",
+             "writes once"),
+            ("t/read.t (Wstat: 256 (exited 1) Tests: 3 Failed: 1)\n  Failed test: 2\n", "t/read.t"),
+        ]
+        for text, name in outputs:
+            with self.subTest(name=name):
+                report = evidence.failure("live", 2, "command", text + "  error: private detail\n")
+                self.assertEqual([name], report["failed_tests"])
+                self.assertNotIn("private detail", json.dumps(report))
+                self.assertEqual(2, report["exit_code"])
+
+    def test_failed_test_names_are_bounded_and_limited_to_test_stages(self):
+        text = "not ok 1 - token=private\nnot ok 2 - postgres://private\n"
+        text += "".join(f"not ok {i} - case {i} {'x' * 300}\n" for i in range(30))
+        report = evidence.failure("precommit", 1, "command", text)
+        self.assertEqual(16, len(report["failed_tests"]))
+        self.assertLess(len(json.dumps(report, indent=2)), 4096)
+        self.assertNotIn("private", json.dumps(report))
+        self.assertNotIn("failed_tests", evidence.failure("dependencies", 1, "command", text))
+
+    def test_live_report_keeps_headings_before_the_summary_tail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            raw = pathlib.Path(folder) / "output"
+            report = raw.with_suffix(".json")
+            raw.write_text("  1) test sorts rows (RowsTest)\n" + "  detail\n" * 470000)
+            subprocess.run(["python3", evidence.__file__, "failure", "live", str(raw),
+                            str(report), "2", "command"], check=True, capture_output=True)
+            self.assertEqual(["sorts rows (RowsTest)"], json.loads(report.read_text())["failed_tests"])
+
     def test_nonzero_stage_preserves_exit_and_exports_no_raw_error(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
