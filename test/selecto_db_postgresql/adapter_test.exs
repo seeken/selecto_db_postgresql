@@ -351,10 +351,13 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
         String.contains?(query, "AND i.indisprimary") ->
           {:ok, %{rows: [["id"]]}}
 
-        String.contains?(query, "AND tc.table_name = $2") ->
+        String.contains?(
+          query,
+          "n.nspname = $1 AND t.relname = $2\nORDER BY c.conname, k.position"
+        ) ->
           {:ok, %{rows: []}}
 
-        String.contains?(query, "AND ccu.table_name = $2") ->
+        String.contains?(query, "AND ft.relname = $2") ->
           {:error, :permission_denied}
       end
     end
@@ -591,7 +594,7 @@ defmodule SelectoDBPostgreSQL.AdapterTest do
         assert params == ["public", "products"]
         {:ok, %{rows: [["id"]], columns: ["attname"]}}
 
-      String.contains?(query, "AND tc.table_name = $2") ->
+      String.contains?(query, "n.nspname = $1 AND t.relname = $2\nORDER BY c.conname, k.position") ->
         assert params == ["public", "products"]
 
         {:ok,

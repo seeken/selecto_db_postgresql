@@ -1525,6 +1525,22 @@ defmodule SelectoDBPostgreSQL.Adapter do
     |> Keyword.put(:deadline, deadline)
   end
 
+  # The options of a statement that the adapter sends for itself: what is left of the
+  # caller's `:timeout`. On a connection that the caller holds, the limit of its checkout
+  # counts.
+  defp call_limit(connection) do
+    case Selecto.Executor.call_limit_options() do
+      [timeout: timeout] -> bounded_opts([], timeout, default_limit(connection))
+      [] -> []
+    end
+  end
+
+  defp default_limit(connection) do
+    if is_atom(connection) and ecto_repo?(connection),
+      do: connection |> ecto_execution_context() |> elem(1),
+      else: @postgrex_default_timeout
+  end
+
   defp own_pool_reference?(pool_ref) do
     pool_adapter =
       case pool_ref do
@@ -1645,7 +1661,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp read_column_catalog(connection, relation) do
     with {:ok, %{rows: rows}} <-
-           execute_statement(connection, @column_catalog_sql, [relation], []) do
+           execute_statement(connection, @column_catalog_sql, [relation], call_limit(connection)) do
       {:ok,
        Map.new(rows, fn [name, type, typtype, deterministic] ->
          info =
@@ -3252,6 +3268,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
     schema = Keyword.get(opts, :schema, "public")
     include_associations = Keyword.get(opts, :include_associations, true)
     expand = Keyword.get(opts, :expand, false)
+    tenant_field = tenant_field(opts)
 
     with {:ok, columns} <- get_columns(connection, table_name, schema),
          {:ok, primary_key} <- get_primary_key(connection, table_name, schema),
@@ -3268,10 +3285,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
                connection,
                table_name,
                schema,
-               primary_key,
                foreign_keys,
                include_associations,
-               expand
+               expand,
+               tenant_field
              ),
            {:ok, catalog} <-
              TableCatalog.read(&introspection_query(connection, &1, &2), table_name, schema) do
@@ -3319,10 +3336,10 @@ defmodule SelectoDBPostgreSQL.Adapter do
          _connection,
          _table_name,
          _schema,
-         _primary_key,
          _foreign_keys,
          false,
-         _expand
+         _expand,
+         _tenant_field
        ),
        do: {:ok, %{}}
 
@@ -3330,24 +3347,24 @@ defmodule SelectoDBPostgreSQL.Adapter do
          connection,
          table_name,
          schema,
-         primary_key,
          _foreign_keys,
          true,
-         true
+         true,
+         tenant_field
        ) do
-    build_expanded_associations(connection, table_name, schema, primary_key)
+    build_expanded_associations(connection, table_name, schema, tenant_field)
   end
 
   defp table_associations(
          _connection,
          _table_name,
          _schema,
-         _primary_key,
          foreign_keys,
          true,
-         false
+         false,
+         tenant_field
        ),
-       do: {:ok, build_associations(foreign_keys)}
+       do: {:ok, build_associations(foreign_keys, tenant_field)}
 
   @impl true
   def rollup_literal_order(index), do: [Integer.to_string(index), " asc nulls first"]
@@ -4426,22 +4443,23 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp get_foreign_keys(connection, table_name, schema) do
     query = """
     SELECT
-      tc.constraint_name,
-      kcu.column_name,
-      ccu.table_schema AS foreign_table_schema,
-      ccu.table_name AS foreign_table_name,
-      ccu.column_name AS foreign_column_name
-    FROM information_schema.table_constraints AS tc
-    JOIN information_schema.key_column_usage AS kcu
-      ON tc.constraint_name = kcu.constraint_name
-      AND tc.table_schema = kcu.table_schema
-    JOIN information_schema.constraint_column_usage AS ccu
-      ON ccu.constraint_name = tc.constraint_name
-      AND ccu.table_schema = tc.table_schema
-    WHERE tc.constraint_type = 'FOREIGN KEY'
-      AND tc.table_schema = $1
-      AND tc.table_name = $2
-    ORDER BY tc.constraint_name, kcu.ordinal_position
+      c.conname::text,
+      a.attname::text,
+      fn.nspname::text,
+      ft.relname::text,
+      fa.attname::text
+    FROM pg_catalog.pg_constraint AS c
+    JOIN pg_catalog.pg_class AS t ON t.oid = c.conrelid
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = t.relnamespace
+    JOIN pg_catalog.pg_class AS ft ON ft.oid = c.confrelid
+    JOIN pg_catalog.pg_namespace AS fn ON fn.oid = ft.relnamespace
+    CROSS JOIN LATERAL unnest(c.conkey, c.confkey)
+      WITH ORDINALITY AS k(attnum, foreign_attnum, position)
+    JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+    JOIN pg_catalog.pg_attribute AS fa
+      ON fa.attrelid = c.confrelid AND fa.attnum = k.foreign_attnum
+    WHERE c.contype = 'f' AND n.nspname = $1 AND t.relname = $2
+    ORDER BY c.conname, k.position
     """
 
     case introspection_query(connection, query, [schema, table_name]) do
@@ -4471,21 +4489,22 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp get_reverse_foreign_keys(connection, table_name, schema) do
     query = """
     SELECT
-      tc.table_name AS referencing_table,
-      kcu.column_name AS referencing_column,
-      ccu.column_name AS referenced_column,
-      tc.constraint_name
-    FROM information_schema.table_constraints AS tc
-    JOIN information_schema.key_column_usage AS kcu
-      ON tc.constraint_name = kcu.constraint_name
-      AND tc.table_schema = kcu.table_schema
-    JOIN information_schema.constraint_column_usage AS ccu
-      ON ccu.constraint_name = tc.constraint_name
-      AND ccu.table_schema = tc.table_schema
-    WHERE tc.constraint_type = 'FOREIGN KEY'
-      AND ccu.table_schema = $1
-      AND ccu.table_name = $2
-    ORDER BY tc.table_name, tc.constraint_name, kcu.ordinal_position
+      t.relname::text,
+      a.attname::text,
+      fa.attname::text,
+      c.conname::text
+    FROM pg_catalog.pg_constraint AS c
+    JOIN pg_catalog.pg_class AS t ON t.oid = c.conrelid
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = t.relnamespace
+    JOIN pg_catalog.pg_class AS ft ON ft.oid = c.confrelid
+    JOIN pg_catalog.pg_namespace AS fn ON fn.oid = ft.relnamespace
+    CROSS JOIN LATERAL unnest(c.conkey, c.confkey)
+      WITH ORDINALITY AS k(attnum, foreign_attnum, position)
+    JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+    JOIN pg_catalog.pg_attribute AS fa
+      ON fa.attrelid = c.confrelid AND fa.attnum = k.foreign_attnum
+    WHERE c.contype = 'f' AND n.nspname = $1 AND fn.nspname = $1 AND ft.relname = $2
+    ORDER BY t.relname, c.conname, k.position
     """
 
     case introspection_query(connection, query, [schema, table_name]) do
@@ -4510,10 +4529,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  defp build_associations(foreign_keys) do
-    Enum.into(foreign_keys, %{}, fn foreign_key ->
+  defp build_associations(foreign_keys, tenant_field) do
+    foreign_keys
+    |> key_pairs(&{&1.column_name, &1.foreign_column_name}, tenant_field)
+    |> Map.new(fn {foreign_key, keys} ->
       association_name =
-        foreign_key.column_name
+        keys.owner_key
         |> Atom.to_string()
         |> String.replace_suffix("_id", "")
         |> Identifier.to_atom!()
@@ -4521,7 +4542,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       related_module_name = table_name_to_module(foreign_key.foreign_table_name)
 
       {association_name,
-       %{
+       Map.merge(keys, %{
          type: :belongs_to,
          association_type: :belongs_to,
          related_schema: related_module_name,
@@ -4529,30 +4550,51 @@ defmodule SelectoDBPostgreSQL.Adapter do
          related_table: foreign_key.foreign_table_name,
          queryable: Identifier.to_atom!(foreign_key.foreign_table_name),
          field: association_name,
-         owner_key: foreign_key.column_name,
-         related_key: foreign_key.foreign_column_name,
          join_type: :inner,
          is_through: false,
          constraint_name: foreign_key.constraint_name
-       }}
+       })}
     end)
   end
 
-  defp build_expanded_associations(connection, table_name, schema, primary_key) do
+  # Each foreign key with the columns that its association pairs, in the order of the key.
+  # An association has a place for one pair (`owner_key`, `related_key`) and for a second
+  # one (`source_scope_key`, `target_scope_key`). The tenant's pair comes last, and
+  # `unpaired_keys` names the pairs that are left.
+  defp key_pairs(foreign_keys, pair, tenant_field) do
+    foreign_keys
+    |> Enum.chunk_by(&{&1[:referencing_table], &1.constraint_name})
+    |> Enum.map(fn [foreign_key | _rest] = columns ->
+      {tenant, own} =
+        columns |> Enum.map(pair) |> Enum.split_with(&tenant_pair?(&1, tenant_field))
+
+      [{owner, related} | rest] = Enum.reverse(own) ++ tenant
+      {foreign_key, scope_keys(%{owner_key: owner, related_key: related}, rest)}
+    end)
+  end
+
+  defp scope_keys(keys, []), do: keys
+
+  defp scope_keys(keys, [{source, target} | unpaired]) do
+    keys = Map.merge(keys, %{source_scope_key: source, target_scope_key: target})
+    if unpaired == [], do: keys, else: Map.put(keys, :unpaired_keys, unpaired)
+  end
+
+  defp build_expanded_associations(connection, table_name, schema, tenant_field) do
     with {:ok, foreign_keys} <- get_foreign_keys(connection, table_name, schema),
          {:ok, reverse_foreign_keys} <- get_reverse_foreign_keys(connection, table_name, schema),
-         {:ok, junction_tables} <- detect_junction_tables(connection, schema) do
-      belongs_to = build_associations(foreign_keys)
-
-      primary_key_field = normalize_primary_key(primary_key)
+         {:ok, junction_tables} <- detect_junction_tables(connection, schema, tenant_field) do
+      belongs_to = build_associations(foreign_keys, tenant_field)
 
       has_many =
-        Enum.into(reverse_foreign_keys, %{}, fn reverse_foreign_key ->
+        reverse_foreign_keys
+        |> key_pairs(&{&1.referenced_column, &1.referencing_column}, tenant_field)
+        |> Map.new(fn {reverse_foreign_key, keys} ->
           association_name = Identifier.to_atom!(reverse_foreign_key.referencing_table)
           related_module_name = table_name_to_module(reverse_foreign_key.referencing_table)
 
           {association_name,
-           %{
+           Map.merge(keys, %{
              type: :has_many,
              association_type: :has_many,
              related_schema: related_module_name,
@@ -4560,68 +4602,79 @@ defmodule SelectoDBPostgreSQL.Adapter do
              related_table: reverse_foreign_key.referencing_table,
              queryable: Identifier.to_atom!(reverse_foreign_key.referencing_table),
              field: association_name,
-             owner_key: primary_key_field,
-             related_key: reverse_foreign_key.referencing_column,
              join_type: :left,
              is_through: false,
              constraint_name: reverse_foreign_key.constraint_name
-           }}
+           })}
         end)
 
       many_to_many =
         junction_tables
         |> Enum.filter(fn junction -> table_name in junction.tables end)
-        |> Enum.flat_map(fn junction ->
-          junction_associations(junction, table_name, primary_key_field)
-        end)
-        |> Enum.into(%{})
+        |> Enum.flat_map(&junction_associations(&1, table_name))
+        |> Map.new()
 
       {:ok, belongs_to |> Map.merge(has_many) |> Map.merge(many_to_many)}
     end
   end
 
-  defp junction_associations(junction, table_name, primary_key_field) do
+  defp junction_associations(junction, table_name) do
     {this_foreign_keys, other_foreign_keys} =
       Enum.split_with(junction.foreign_keys, fn foreign_key ->
         foreign_key.foreign_table_name == table_name
       end)
 
-    owner_foreign_key =
-      case this_foreign_keys do
-        [foreign_key | _] -> foreign_key.column_name
-        _ -> primary_key_field
-      end
+    for this <- Enum.take(this_foreign_keys, 1), other <- other_foreign_keys do
+      association_name = Identifier.to_atom!(other.foreign_table_name)
+      related_module_name = table_name_to_module(other.foreign_table_name)
 
-    Enum.map(other_foreign_keys, fn other_foreign_key ->
-      association_name = Identifier.to_atom!(other_foreign_key.foreign_table_name)
-      related_module_name = table_name_to_module(other_foreign_key.foreign_table_name)
+      association = %{
+        type: :many_to_many,
+        association_type: :many_to_many,
+        related_schema: related_module_name,
+        related_module_name: related_module_name,
+        related_table: other.foreign_table_name,
+        queryable: association_name,
+        field: association_name,
+        owner_key: this.foreign_column_name,
+        related_key: other.foreign_column_name,
+        join_type: :left,
+        is_through: false,
+        join_through: junction.table,
+        join_keys: [
+          {this.column_name, this.foreign_column_name},
+          {other.column_name, other.foreign_column_name}
+        ]
+      }
 
       {association_name,
-       %{
-         type: :many_to_many,
-         association_type: :many_to_many,
-         related_schema: related_module_name,
-         related_module_name: related_module_name,
-         related_table: other_foreign_key.foreign_table_name,
-         queryable: Identifier.to_atom!(other_foreign_key.foreign_table_name),
-         field: association_name,
-         owner_key: primary_key_field,
-         related_key: other_foreign_key.foreign_column_name,
-         join_type: :left,
-         is_through: false,
-         join_through: junction.table,
-         join_keys: [
-           {owner_foreign_key, primary_key_field},
-           {other_foreign_key.column_name, other_foreign_key.foreign_column_name}
-         ]
-       }}
-    end)
+       Map.merge(association, junction_scope(junction.tenant_keys, this, other))}
+    end
   end
 
-  defp detect_junction_tables(connection, schema) do
+  # The tenant's columns, where both foreign keys of the join table have them.
+  defp junction_scope(tenant_keys, this, other) do
+    keys =
+      for foreign_key <- [this, other],
+          do: Enum.find(tenant_keys, &(&1.constraint_name == foreign_key.constraint_name))
+
+    case keys do
+      [%{column_name: column} = source, %{column_name: column} = target] ->
+        %{
+          source_scope_key: source.foreign_column_name,
+          through_scope_key: column,
+          target_scope_key: target.foreign_column_name
+        }
+
+      _not_both ->
+        %{}
+    end
+  end
+
+  defp detect_junction_tables(connection, schema, tenant_field) do
     with {:ok, tables} <- list_tables(connection, schema: schema) do
       Enum.reduce_while(tables, {:ok, []}, fn table, {:ok, junction_tables} ->
-        collect_junction_table(connection, table, schema, junction_tables)
+        collect_junction_table(connection, table, schema, tenant_field, junction_tables)
       end)
       |> case do
         {:ok, junction_tables} -> {:ok, Enum.reverse(junction_tables)}
@@ -4630,19 +4683,24 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  defp collect_junction_table(connection, table, schema, junction_tables) do
-    case analyze_junction_table(connection, table, schema) do
+  defp collect_junction_table(connection, table, schema, tenant_field, junction_tables) do
+    case analyze_junction_table(connection, table, schema, tenant_field) do
       {:ok, junction_table} -> {:cont, {:ok, [junction_table | junction_tables]}}
       {:error, :not_junction_table} -> {:cont, {:ok, junction_tables}}
       {:error, reason} -> {:halt, {:error, {:junction_introspection_failed, table, reason}}}
     end
   end
 
-  defp analyze_junction_table(connection, table, schema) do
+  defp analyze_junction_table(connection, table, schema, tenant_field) do
     with {:ok, columns} <- get_columns(connection, table, schema),
          {:ok, foreign_keys} <- get_foreign_keys(connection, table, schema),
          {:ok, primary_key} <- get_primary_key(connection, table, schema),
-         true <- junction_table?(columns, foreign_keys) do
+         {tenant_keys, foreign_keys} =
+           Enum.split_with(
+             foreign_keys,
+             &tenant_pair?({&1.column_name, &1.foreign_column_name}, tenant_field)
+           ),
+         true <- junction_table?(columns, foreign_keys, tenant_field) do
       primary_key_fields = normalize_primary_keys(primary_key)
       foreign_key_fields = Enum.map(foreign_keys, & &1.column_name)
       all_fields = Enum.map(columns, & &1.column_name)
@@ -4651,6 +4709,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
        %{
          table: table,
          foreign_keys: foreign_keys,
+         tenant_keys: tenant_keys,
          primary_key: primary_key,
          extra_columns: all_fields -- Enum.uniq(primary_key_fields ++ foreign_key_fields),
          tables: Enum.map(foreign_keys, & &1.foreign_table_name)
@@ -4661,7 +4720,15 @@ defmodule SelectoDBPostgreSQL.Adapter do
     end
   end
 
-  defp junction_table?(columns, foreign_keys) do
+  # The column that says whose row it is, by the name that a generated domain looks for.
+  defp tenant_field(opts), do: to_string(opts[:tenant_field] || "tenant_id")
+
+  # A join table may have a tenant column, with a foreign key of its own or as part of
+  # the other two.
+  defp tenant_pair?({column, foreign_column}, tenant_field),
+    do: tenant_field in [Atom.to_string(column), Atom.to_string(foreign_column)]
+
+  defp junction_table?(columns, foreign_keys, tenant_field) do
     foreign_key_fields = MapSet.new(Enum.map(foreign_keys, & &1.column_name))
 
     data_fields =
@@ -4670,16 +4737,12 @@ defmodule SelectoDBPostgreSQL.Adapter do
       |> Enum.reject(fn field ->
         field_name = Atom.to_string(field)
 
-        field_name in ["id", "inserted_at", "updated_at", "created_at"] or
+        field_name in ["id", "inserted_at", "updated_at", "created_at", tenant_field] or
           String.ends_with?(field_name, "_at")
       end)
 
     length(foreign_keys) == 2 and Enum.all?(data_fields, &MapSet.member?(foreign_key_fields, &1))
   end
-
-  defp normalize_primary_key([primary_key | _]), do: primary_key
-  defp normalize_primary_key(primary_key) when is_atom(primary_key), do: primary_key
-  defp normalize_primary_key(_), do: :id
 
   defp normalize_primary_keys(primary_key) when is_list(primary_key), do: primary_key
   defp normalize_primary_keys(primary_key) when is_atom(primary_key), do: [primary_key]
@@ -5909,6 +5972,16 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp fetch_server_version_major(connection) when is_atom(connection) do
     cond do
+      ecto_repo?(connection) ->
+        with {:ok, result} <-
+               execute_ecto_query(
+                 connection,
+                 @server_version_num_query,
+                 [],
+                 call_limit(connection)
+               ),
+             do: extract_server_version_major(result)
+
       function_exported?(connection, :query, 2) ->
         case connection.query(@server_version_num_query, []) do
           {:ok, result} -> extract_server_version_major(result)
@@ -5953,7 +6026,9 @@ defmodule SelectoDBPostgreSQL.Adapter do
   defp fetch_server_version_major(_connection), do: {:error, :unsupported_connection}
 
   defp query_pool_server_version_major(pool_ref) do
-    case Selecto.ConnectionPool.execute(pool_ref, @server_version_num_query, [], prepared: false) do
+    opts = [prepared: false] ++ call_limit({:pool, pool_ref})
+
+    case Selecto.ConnectionPool.execute(pool_ref, @server_version_num_query, [], opts) do
       {:ok, result} -> extract_server_version_major(result)
       {:error, _reason} = error -> error
     end
@@ -5979,7 +6054,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
 
   defp connection_server_version_major(connection) do
     connection
-    |> Postgrex.parameters()
+    |> Postgrex.parameters(call_limit(connection))
     |> Map.get("server_version")
     |> parse_server_version_major()
   rescue
@@ -6007,7 +6082,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
   def parse_server_version_major(_version), do: :unknown
 
   defp query_postgrex_server_version_major(connection) do
-    case Postgrex.query(connection, @server_version_num_query, []) do
+    case Postgrex.query(connection, @server_version_num_query, [], call_limit(connection)) do
       {:ok, result} -> extract_server_version_major(result)
       {:error, _reason} = error -> error
     end
