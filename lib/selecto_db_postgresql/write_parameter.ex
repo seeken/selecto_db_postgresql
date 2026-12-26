@@ -7,8 +7,8 @@ defmodule SelectoDBPostgreSQL.WriteParameter do
   # parameter OIDs and type metadata are read from Postgrex's per-connection
   # statement cache (re-describing on cache miss, DDL/invalidation, or a
   # cached-plan UUID refusal). Otherwise a fresh unnamed description is used.
-  @enforce_keys [:field, :value, :tenant?]
-  defstruct [:field, :value, :tenant?]
+  @enforce_keys [:field, :value]
+  defstruct [:field, :value]
 
   defmodule StaleStatement do
     @moduledoc false
@@ -377,8 +377,9 @@ defmodule SelectoDBPostgreSQL.WriteParameter do
 
   defp uuid(%{value: value}) when byte_size(value) == 16, do: {:ok, value}
 
-  defp uuid(%{value: value, field: field, tenant?: tenant?}) do
-    if Regex.match?(@uuid, value) and (not tenant? or value == String.downcase(value)) do
+  # Capitals are the same uuid here; the core compares a tenant with those of the host before.
+  defp uuid(%{value: value, field: field}) do
+    if Regex.match?(@uuid, value) do
       {:ok, value |> String.replace("-", "") |> Base.decode16!(case: :mixed)}
     else
       {:error,

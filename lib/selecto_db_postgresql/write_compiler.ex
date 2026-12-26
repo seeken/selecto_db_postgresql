@@ -15,6 +15,8 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     ReferenceGuards
   }
 
+  @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
+
   @spec preview(Command.t() | Selecto.Write.Batch.t(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
   def preview(%Selecto.Write.Batch{commands: commands}, opts) do
@@ -88,7 +90,6 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     command
     |> predicate_opts(opts)
     |> Keyword.put(:write_field_types, field_types)
-    |> Keyword.put(:tenant_fields, tenant_fields(command.metadata))
     |> Keyword.put(:mutation_field_types, field_types)
   end
 
@@ -105,14 +106,6 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   defp normalize_field_types(field_types) do
     Map.new(field_types, fn {field, type} -> {to_string(field), type} end)
-  end
-
-  defp tenant_fields(metadata) do
-    case Map.get(metadata, :tenant_fields) do
-      nil -> []
-      [] -> []
-      fields -> fields |> List.wrap() |> Enum.map(&to_string/1)
-    end
   end
 
   defp compile_insert(%Command{} = command, opts) do
@@ -180,12 +173,19 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   defp conflict_condition(command, opts, offset) do
     exact =
       for field <- List.wrap(command.metadata[:conflict_target]), exact_field?(field, opts) do
-        column = quote_identifier(field)
-
-        "#{quote_relation(command.relation)}.#{column}"
-        |> ExactCompare.same_bytes("EXCLUDED.#{column}", :postgresql_guarded)
-        |> IO.iodata_to_binary()
+        same_tenant("#{quote_relation(command.relation)}", field, true)
       end
+
+    # The row that an upsert finds keeps its tenant.
+    exact =
+      exact ++
+        for field <- Map.get(command.metadata, :stored_tenants, []) do
+          table = quote_relation(command.relation)
+
+          if ReferenceConditions.no_tenant?(command, field),
+            do: "#{table}.#{quote_identifier(field)} IS NULL",
+            else: same_tenant(table, field, exact_field?(field, opts))
+        end
 
     {conditions, params} =
       case ReferenceConditions.conflict(
@@ -201,6 +201,22 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
     if conditions == [],
       do: {"", []},
       else: {" WHERE " <> Enum.join(conditions, " AND "), params}
+  end
+
+  defp same_tenant(table, field, exact?) do
+    column = quote_identifier(field)
+
+    equal = "#{table}.#{column} = EXCLUDED.#{column}"
+
+    # same_bytes/3 is true for any two numbers: it stands beside `=`.
+    if exact? do
+      bytes =
+        ExactCompare.same_bytes("#{table}.#{column}", "EXCLUDED.#{column}", :postgresql_guarded)
+
+      IO.iodata_to_binary(["(", equal, " AND ", bytes, ")"])
+    else
+      equal
+    end
   end
 
   defp guarded_values_clause(values, nil), do: "VALUES (#{Enum.join(values, ", ")})"
@@ -433,21 +449,50 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
   @doc false
   # The tenant column of a referenced row, held to the tenants of a guard.
   def guard_tenant(%{tenant_value: tenant} = guard, column, offset) do
-    tenants = List.wrap(tenant)
+    tenants = tenant |> List.wrap() |> Enum.map(&uuid_text/1)
     exact? = Map.get(guard, :tenant_exact, true) in [true, :server]
+    uuids? = Enum.all?(tenants, &(is_binary(&1) and Regex.match?(@uuid, &1)))
 
     text =
       tenants
       |> Enum.with_index(offset + 1)
       |> Enum.map(fn {_tenant, index} ->
-        if exact?,
-          do: ExactCompare.write_equality(column, "$#{index}", :postgresql_guarded),
-          else: guard_equality(column, "$#{index}")
+        cond do
+          # The text form of a uuid, which the driver would not take for one. It is that of
+          # the column if the domain does not say its type.
+          uuids? and exact? ->
+            "(#{column} IS NOT NULL AND " <>
+              IO.iodata_to_binary(
+                ExactCompare.same_bytes(column, "CAST($#{index} AS text)", :postgresql)
+              ) <> ")"
+
+          uuids? ->
+            guard_equality(column, "CAST(CAST($#{index} AS text) AS uuid)")
+
+          exact? ->
+            ExactCompare.write_equality(column, "$#{index}", :postgresql_guarded)
+
+          true ->
+            guard_equality(column, "$#{index}")
+        end
       end)
       |> any_of()
 
     {text, tenants}
   end
+
+  # The driver returns a uuid as its bytes, such as the tenant of a stored parent.
+  defp uuid_text(<<a::32, b::16, c::16, d::16, e::48>> = value) do
+    if String.printable?(value) do
+      value
+    else
+      Enum.map_join([{a, 8}, {b, 4}, {c, 4}, {d, 4}, {e, 12}], "-", fn {part, size} ->
+        part |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(size, "0")
+      end)
+    end
+  end
+
+  defp uuid_text(value), do: value
 
   defp guard_presence(guard, tenant) do
     case Map.get(guard, :presence, :required) do
@@ -693,8 +738,8 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
         with {:ok, compiled} <- compile_text_value(field, value, opts, offset) do
           params =
             case compiled.params do
-              [single] -> [mark_write_parameter(field, single, opts)]
-              list -> Enum.map(list, &mark_write_parameter(field, &1, opts))
+              [single] -> [mark_write_parameter(field, single)]
+              list -> Enum.map(list, &mark_write_parameter(field, &1))
             end
 
           {:ok, %{compiled | params: params}}
@@ -722,33 +767,23 @@ defmodule SelectoDBPostgreSQL.WriteCompiler do
 
   def compile_field_value(_field, value, opts, offset), do: compile_value(value, opts, offset)
 
-  defp mark_write_parameter(field, value, opts) when is_binary(value) do
-    %SelectoDBPostgreSQL.WriteParameter{
-      field: field,
-      value: value,
-      tenant?: to_string(field) in Keyword.get(opts, :tenant_fields, [])
-    }
-  end
+  defp mark_write_parameter(field, value) when is_binary(value),
+    do: %SelectoDBPostgreSQL.WriteParameter{field: field, value: value}
 
-  defp mark_write_parameter(_field, value, _opts), do: value
+  defp mark_write_parameter(_field, value), do: value
 
   # The written relation's uuid columns, a domain over uuid included (the
   # adapter reads them before the command).
   defp uuid_column?(field, opts), do: to_string(field) in Keyword.get(opts, :uuid_columns, [])
 
-  @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
-
   # A uuid or domain-over-uuid column: the text form is bound as the driver
-  # encodes a uuid. A value that is no uuid refuses, typed, and a tenant
-  # column takes only the canonical form: an upper-case spelling is no
-  # admitted tenant, even though the column would store the same value.
+  # encodes a uuid. A value that is no uuid refuses, typed. Capitals are the same
+  # uuid here; the core compares a tenant with those of the host before.
   defp compile_uuid(_field, value, opts, offset) when byte_size(value) == 16,
     do: compile_value({:literal, value}, opts, offset)
 
   defp compile_uuid(field, value, opts, offset) do
-    tenant? = to_string(field) in Keyword.get(opts, :tenant_fields, [])
-
-    if Regex.match?(@uuid, value) and (not tenant? or value == String.downcase(value)) do
+    if Regex.match?(@uuid, value) do
       raw = value |> String.replace("-", "") |> Base.decode16!(case: :mixed)
       compile_value({:literal, raw}, opts, offset)
     else

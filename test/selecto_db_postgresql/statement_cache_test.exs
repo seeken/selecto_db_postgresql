@@ -69,7 +69,7 @@ defmodule SelectoDBPostgreSQL.StatementCacheTest do
       assert Adapter.statement_cache_opts("SELECT 1", [], comment: "x") == [comment: "x"]
       assert Adapter.statement_cache_opts("SELECT 1", [], prepared: false) == [prepared: false]
 
-      marked = [%WriteParameter{field: :id, value: "x", tenant?: false}]
+      marked = [%WriteParameter{field: :id, value: "x"}]
       assert WriteParameter.marked?(marked)
 
       expected_name = "selecto_#{:erlang.phash2("SELECT $1", 256)}"
@@ -457,7 +457,8 @@ defmodule SelectoDBPostgreSQL.StatementCacheTest do
       assert {:ok, %{affected_rows: 1}} = upd.(uuid)
       Postgrex.query!(c, "ALTER TABLE selecto_ddl_upd ALTER org TYPE uuid USING org::uuid", [])
 
-      assert {:error, %{details: %{reason: :invalid_uuid}}} = upd.(String.upcase(uuid))
+      # Capitals are the same uuid, though another text.
+      assert {:ok, %{affected_rows: 1}} = upd.(String.upcase(uuid))
       assert {:ok, %{affected_rows: 1}} = upd.(uuid)
 
       Postgrex.query!(c, "ALTER TABLE selecto_ddl_upd ALTER org TYPE text USING org::text", [])

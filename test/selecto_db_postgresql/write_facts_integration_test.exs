@@ -37,9 +37,8 @@ defmodule SelectoDBPostgreSQL.WriteFactsIntegrationTest do
     Postgrex.query!(c, "TRUNCATE selecto_write_facts", [])
     Postgrex.query!(c, "ALTER TABLE selecto_write_facts ALTER org TYPE uuid USING org::uuid", [])
 
-    assert {:error, %{details: %{reason: :invalid_uuid}}} =
-             insert(c, "selecto_write_facts", String.upcase(uuid))
-
+    assert {:ok, _} = insert(c, "selecto_write_facts", String.upcase(uuid))
+    Postgrex.query!(c, "TRUNCATE selecto_write_facts", [])
     assert {:ok, _} = insert(c, "selecto_write_facts", uuid)
     Postgrex.query!(c, "ALTER TABLE selecto_write_facts ALTER org TYPE text USING org::text", [])
     assert {:ok, _} = insert(c, "selecto_write_facts", "not-a-uuid")
@@ -90,9 +89,19 @@ defmodule SelectoDBPostgreSQL.WriteFactsIntegrationTest do
       )
 
       assert {:error, %{details: %{reason: :invalid_uuid}}} =
-               insert(custom, "selecto_write_facts", String.upcase(uuid))
+               insert(custom, "selecto_write_facts", "bad")
 
       assert {:ok, _} = insert(custom, "selecto_write_facts", uuid)
+
+      # A uuid in capitals is the same value.
+      assert {:ok, _} = insert(custom, "selecto_write_facts", String.upcase(uuid))
+
+      assert %{rows: [[2]]} =
+               Postgrex.query!(
+                 custom,
+                 "SELECT count(*) FROM selecto_write_facts WHERE org::text = $1",
+                 [uuid]
+               )
     after
       GenServer.stop(custom)
     end

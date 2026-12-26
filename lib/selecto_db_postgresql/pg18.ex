@@ -30,6 +30,7 @@ defmodule SelectoDBPostgreSQL.PG18 do
     :insert_admission,
     :foreign_key_guards,
     :reference_conditions,
+    :stored_tenants,
     :reference_only
   ]
 

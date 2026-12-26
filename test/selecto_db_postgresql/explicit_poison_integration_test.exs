@@ -805,11 +805,10 @@ defmodule SelectoDBPostgreSQL.ExplicitPoisonIntegrationTest do
         Adapter.execute_write_unsafe(c, command, [])
       end
 
-      for bad <- ["not-a-uuid", String.upcase(u1)] do
-        assert {:error, %{details: %{reason: :invalid_uuid}}} = insert.(bad)
-      end
+      assert {:error, %{details: %{reason: :invalid_uuid}}} = insert.("not-a-uuid")
 
-      assert {:ok, %{affected_rows: 1}} = insert.(u1)
+      # Capitals are the same uuid: the row is found below by the usual text of it.
+      assert {:ok, %{affected_rows: 1}} = insert.(String.upcase(u1))
 
       columns = %{
         id: %{type: :integer},

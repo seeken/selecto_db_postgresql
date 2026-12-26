@@ -1697,6 +1697,7 @@ defmodule SelectoDBPostgreSQL.Adapter do
       native_rule_candidates: true,
       mutation_expressions: true,
       reference_conditions: Selecto.Write.ReferenceConditions.kinds(),
+      stored_tenants: true,
       native_constraint_mapping: true,
       returning: true,
       generated_keys: :returning,
@@ -2475,8 +2476,19 @@ defmodule SelectoDBPostgreSQL.Adapter do
     |> Enum.sort()
   end
 
-  defp candidate_opts(command, context, connection),
-    do: WriteCompiler.predicate_opts(command, with_session_zone([context: context], connection))
+  # A text for a uuid column is bound as in the write itself: by the type of the parameter
+  # on a connection of the driver, else by the declared type.
+  defp candidate_opts(command, context, connection) do
+    uuids =
+      for {field, type} <- Map.get(command.metadata, :field_types, %{}),
+          to_string(type) == "uuid",
+          do: to_string(field)
+
+    command
+    |> WriteCompiler.predicate_opts(with_session_zone([context: context], connection))
+    |> Keyword.put(:uuid_columns, uuids)
+    |> Keyword.put(:describe_write_parameters, is_struct(connection, DBConnection))
+  end
 
   defp candidate_association(%{association: nil}, _connection),
     do: {:ok, %{text: "TRUE", params: []}}

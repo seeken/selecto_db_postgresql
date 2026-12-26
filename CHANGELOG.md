@@ -3,9 +3,20 @@
 Unreleased
 ----------
 
+- Fixed: nested writes below a stored row work where the row's filter has a `uuid`, such as
+  the tenant. They were refused with `:invalid_value`.
 - The details of `:required_data_rule_pending` name the field that the database's column
   cannot give the rule (`:fields`).
 - Failed live and precommit reports keep up to 16 failed test names, each up to 160 characters.
+- Security: an upsert that writes the tenant column, or has it in its conflict target, changes the
+  row that it finds only if that row has the same tenant already, compared byte by byte.
+  Otherwise it is a `:cardinality_mismatch`. The adapter
+  reports this as `stored_tenants`. Needs the matching `selecto`.
+- Fixed: a tenant column of type `uuid` takes a uuid in capitals. It was refused as
+  `invalid_uuid`.
+- Security: for a host with several tenants, or without a limit, an insert, update or upsert
+  checks that a referenced row has the tenant of the row that refers to it. Needs the matching
+  `selecto`.
 - Fixed: the `timeout:` of a write also limits the statements that first ask for the columns
   of its table and for the version of the server. Before, each could wait 15 seconds for a
   server that does not answer. Needs the matching `selecto`.

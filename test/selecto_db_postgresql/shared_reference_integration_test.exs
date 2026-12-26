@@ -81,16 +81,21 @@ defmodule SelectoDBPostgreSQL.SharedReferenceTest do
     assert id > 1
   end
 
-  test "a write that no tenant limits takes every generated key", %{db: db} do
+  test "a generated key is held to the tenant of its row where no tenant limits the write", %{
+    db: db
+  } do
     engine = Selecto.configure!(profiles(), db, adapter: Adapter)
 
-    for id <- [1, 2] do
-      assert {:ok, _result} =
-               profiles()
-               |> SelectoUpdato.new()
-               |> SelectoUpdato.insert(%{"tenant_id" => 7, "bio" => "b#{id}"})
-               |> SelectoUpdato.execute(engine)
+    insert = fn bio ->
+      profiles()
+      |> SelectoUpdato.new()
+      |> SelectoUpdato.insert(%{"tenant_id" => 7, "bio" => bio})
+      |> SelectoUpdato.execute(engine)
     end
+
+    assert {:ok, _result} = insert.("one")
+    assert {:error, %{type: :cardinality_mismatch}} = insert.("two")
+    assert sql(db, "SELECT id FROM profiles") == [[1]]
   end
 
   test "a field that a graph binds is held to its other references", %{db: db} do
