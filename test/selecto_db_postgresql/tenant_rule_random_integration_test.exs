@@ -148,11 +148,12 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
   end
 
   # Leaves the rows that the limits of the root admit, each on the column of its
-  # role. The tenant of `loose` goes by the column of that name in the root.
+  # role. The tenant of `loose` goes by the column of that name in the root, and so do
+  # both columns of a table where the root has the same two.
   defp keep(%{admin: admin, schema: schema}, root, limits) do
     for {table, _declared} <- @tables do
       conditions =
-        for {role, column} <- if(table == :loose, do: named_role(root), else: roles(table)),
+        for {role, column} <- roles(table, root),
             form = limits[role],
             do: "#{column} #{condition(form)}"
 
@@ -166,7 +167,10 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
     end
   end
 
-  defp named_role(root), do: Enum.filter(roles(root), &match?({_role, :tenant}, &1))
+  @pair [:two, :swapped]
+  defp roles(:loose, root), do: Enum.filter(roles(root), &match?({_role, :tenant}, &1))
+  defp roles(table, root) when table in @pair and root in @pair, do: roles(root)
+  defp roles(table, _root), do: roles(table)
 
   defp condition(form), do: @forms[form] |> elem(1)
 
@@ -252,17 +256,10 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
     |> nest(reader, limits, columns, depth, elem(around, 1))
   end
 
-  # No query carries its site to a relation, as documented; and `one` and
-  # `written` hold sites as far as `swapped` can tell. A join of one that stands alone reads all of
-  # `loose`, as documented too.
-  defp relations(table, {alone?, limits}) do
-    unheld =
-      cond do
-        alone? and table == :swapped -> [:one, :written, :two, :swapped]
-        limits[:site] -> [:two, :swapped]
-        true -> []
-      end
-
+  # `one` and `written` hold sites as far as `swapped` can tell. A join of one that stands
+  # alone reads all of `loose`, as documented.
+  defp relations(table, {alone?, _limits}) do
+    unheld = if alone? and table == :swapped, do: [:one, :written], else: []
     unheld = if alone?, do: [:loose | unheld], else: unheld
     for {name, _declared} <- @tables, related?(table, name), name not in unheld, do: name
   end

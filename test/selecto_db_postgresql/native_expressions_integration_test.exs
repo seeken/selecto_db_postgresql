@@ -163,23 +163,34 @@ defmodule SelectoDBPostgreSQL.NativeExpressionsIntegrationTest do
   end
 
   test "ANY and ALL compare with a governed one-column query", context do
-    quantities =
+    unbound =
       context |> lines() |> Selecto.select(["qty"]) |> Selecto.filter({"qty", :not_null})
+
+    quantities = Selecto.with_tenant(unbound, 1)
 
     for {compare, quantifier} <- [compare_any: "ANY", compare_all: "ALL"],
         {op, sql} <- [eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<="] do
       query =
         context
         |> sales()
+        |> Selecto.with_tenant(1)
         |> Selecto.select(["id"])
         |> Selecto.filter(apply(Expr, compare, [op, "total", quantities]))
         |> Selecto.order_by(["id"])
 
       assert rows(query) ==
                sql_rows(context, """
-               SELECT id FROM sales WHERE total #{sql} #{quantifier}
-                 (SELECT qty FROM lines WHERE qty IS NOT NULL) ORDER BY id
+               SELECT id FROM sales WHERE org_id = 1 AND total #{sql} #{quantifier}
+                 (SELECT qty FROM lines WHERE org_id = 1 AND qty IS NOT NULL) ORDER BY id
                """)
+
+      # Without a tenant it would compare a sale with the lines of another one.
+      assert {:error, %Selecto.Error{details: %{code: :missing_tenant_scope}}} =
+               context
+               |> sales()
+               |> Selecto.select(["id"])
+               |> Selecto.filter(apply(Expr, compare, [op, "total", unbound]))
+               |> Selecto.execute()
     end
 
     # The query's own tenant applies inside, with the parent's parameters around it.
@@ -204,9 +215,15 @@ defmodule SelectoDBPostgreSQL.NativeExpressionsIntegrationTest do
     assert rows(query) == [[4]]
 
     # No row: ALL holds, ANY does not.
-    none = context |> lines() |> Selecto.select(["qty"]) |> Selecto.filter({"id", 0})
-    base = context |> sales() |> Selecto.select([{:count, "*"}])
-    assert rows(Selecto.filter(base, Expr.compare_all(:gt, "total", none))) == [[5]]
+    none =
+      context
+      |> lines()
+      |> Selecto.with_tenant(1)
+      |> Selecto.select(["qty"])
+      |> Selecto.filter({"id", 0})
+
+    base = context |> sales() |> Selecto.with_tenant(1) |> Selecto.select([{:count, "*"}])
+    assert rows(Selecto.filter(base, Expr.compare_all(:gt, "total", none))) == [[4]]
     assert rows(Selecto.filter(base, Expr.compare_any(:gt, "total", none))) == [[0]]
   end
 

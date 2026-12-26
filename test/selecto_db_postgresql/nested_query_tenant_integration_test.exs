@@ -128,6 +128,12 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
     rows |> Enum.map(&hd/1) |> Enum.sort()
   end
 
+  # A query without a tenant is checked when it is compiled.
+  defp assert_unpaired(query) do
+    assert {:error, %Selecto.Error{details: %{code: :missing_tenant_scope}}} =
+             Selecto.execute(query)
+  end
+
   defp assert_refused(fun, code \\ :missing_tenant_scope) do
     error = assert_raise Selecto.Builder.ScopeRefusal, fun
     assert error.error.details.code == code
@@ -166,19 +172,16 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
       assert ids(later) == expected, "#{kind}, tenant attached last"
     end
 
-    # The rows an unbound nested query would have given: tenant 2's decide.
-    unbound = fn kind ->
+    # The rows an unbound nested query would give: tenant 2's decide.
+    for {kind, condition} <- [
+          not_in: "id NOT IN (SELECT account_id FROM invoices)",
+          greater_than_all: "total > ALL (SELECT amount FROM invoices)"
+        ] do
+      assert sql_ids(context, "SELECT id FROM accounts WHERE id <= 3 AND #{condition}") == []
+
       {nest, _ids} = nestings()[kind]
-
-      context
-      |> accounts()
-      |> Selecto.filter({"id", {:lte, 3}})
-      |> nest.(invoices(context))
-      |> ids()
+      context |> accounts() |> nest.(invoices(context)) |> assert_unpaired()
     end
-
-    assert unbound.(:not_in) == []
-    assert unbound.(:greater_than_all) == []
   end
 
   test "another tenant is refused, whenever it is attached", context do
@@ -330,16 +333,14 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
     assert_raise Selecto.Builder.ScopeRefusal, fn -> outer |> nest.(other) |> Selecto.to_sql() end
   end
 
-  test "an outer query without a tenant and a shared nested table are unchanged", context do
+  test "an outer query without a tenant is refused, a shared nested table is not", context do
     nest = &Selecto.filter(&1, Expr.subquery_in("id", column(&2, "account_id")))
 
-    assert ids(nest.(accounts(context), invoices(context))) == [1, 2, 3]
+    assert_unpaired(nest.(accounts(context), invoices(context)))
 
-    assert ids(nest.(accounts(context), context |> invoices() |> Selecto.with_tenant(2))) == [
-             2,
-             3
-           ]
+    assert_unpaired(nest.(accounts(context), context |> invoices() |> Selecto.with_tenant(2)))
 
+    assert ids(nest.(accounts(context), regions(context))) == [1, 2]
     assert ids(nest.(context |> accounts() |> Selecto.with_tenant(1), regions(context))) == [1, 2]
   end
 
@@ -696,15 +697,19 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
            "SELECT id FROM accounts WHERE tenant_id = 1 UNION SELECT id FROM accounts WHERE tenant_id = 2"},
           {:union, two, one,
            "SELECT id FROM accounts WHERE tenant_id = 2 UNION SELECT id FROM accounts WHERE tenant_id = 1"},
-          {:except, one, all,
-           "SELECT id FROM accounts WHERE tenant_id = 1 EXCEPT SELECT account_id FROM invoices"},
-          {:except, all, two,
-           "SELECT account_id FROM invoices EXCEPT SELECT id FROM accounts WHERE tenant_id = 2"},
-          {:intersect, one, all,
-           "SELECT id FROM accounts WHERE tenant_id = 1 INTERSECT SELECT account_id FROM invoices"}
+          {:union, one, all,
+           "SELECT id FROM accounts WHERE tenant_id = 1 UNION SELECT account_id FROM invoices"}
         ] do
       assert ids(apply(Selecto, operation, [left, right])) == sql_ids(context, sql)
     end
+
+    # These compare the rows of both, which may be of two tenants.
+    for {operation, left, right} <- [
+          {:except, one, all},
+          {:except, all, two},
+          {:intersect, one, all}
+        ],
+        do: assert_unpaired(apply(Selecto, operation, [left, right]))
   end
 
   test "a read inside a CTE builder is a query of its own", context do
@@ -820,10 +825,15 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
                "SELECT id FROM accounts WHERE #{accounts_where} UNION ALL SELECT account_id FROM invoices WHERE #{invoices_where}"}
             ] do
           try do
-            answer = ids(build.())
-            assert outside == [], "#{inspect(outer)} accepts #{inspect(inner)}"
-            assert answer == sql_ids(context, sql)
-            :accepted
+            case Selecto.execute(build.()) do
+              {:error, %Selecto.Error{details: %{code: :missing_tenant_scope}}} ->
+                :refused
+
+              {:ok, {rows, _columns, _aliases}} ->
+                assert outside == [], "#{inspect(outer)} accepts #{inspect(inner)}"
+                assert rows |> Enum.map(&hd/1) |> Enum.sort() == sql_ids(context, sql)
+                :accepted
+            end
           rescue
             _refusal in [Selecto.Builder.ScopeRefusal, Selecto.PolicyViolation] -> :refused
           end
@@ -952,7 +962,8 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
       :tenant_scope_mismatch
     )
 
-    assert ids(nest.(context |> invoices() |> Selecto.with_tenant(1))) == [1]
+    # The limit is on the joined table: it does not say whose the ledger is.
+    assert_unpaired(nest.(context |> invoices() |> Selecto.with_tenant(1)))
   end
 
   test "a filter the host applies as its read boundary limits a root without a tenant field",
