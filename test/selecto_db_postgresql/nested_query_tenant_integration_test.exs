@@ -866,7 +866,7 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
       assert ids(Selecto.union(outer, child_of(one, 1))) == [2]
     end
 
-    test "keeps the members its domain declares", context do
+    test "holds the members its domain declares to each column that is limited", context do
       counted = %{"as" => "n", "aggregate" => "count"}
 
       extra = %{
@@ -894,13 +894,19 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
 
       for member <- [&Selecto.with_cte(&1, :kin), &Selecto.with_lateral(&1, :latest)] do
         families = families(context, extra)
-        assert ids(families |> limit.() |> member.()) == [3]
-        assert ids(families |> member.() |> limit.()) == [3]
+        own = Selecto.with_tenant(families, 1)
+
+        assert ids(member.(own)) ==
+                 sql_ids(context, "SELECT id FROM accounts WHERE tenant_id = 1")
 
         # The member is held to the tenant, as a joined relation is.
-        {sql, params} = families |> limit.() |> member.() |> Selecto.to_sql()
-        assert params |> Enum.sort() |> Enum.take(3) == [1, 1, 2]
+        {sql, params} = own |> member.() |> Selecto.to_sql()
+        assert params |> Enum.sort() |> Enum.take(2) == [1, 1]
         assert sql |> String.split(~r/tenant_id = \$/) |> length() == 3
+
+        # It neither selects the second column nor compares it, so a limit there refuses it.
+        assert_refused(fn -> families |> limit.() |> member.() |> Selecto.to_sql() end)
+        assert_refused(fn -> families |> member.() |> limit.() |> Selecto.to_sql() end)
       end
 
       # A definition of the same table with the second column alone would leave out the tenant.

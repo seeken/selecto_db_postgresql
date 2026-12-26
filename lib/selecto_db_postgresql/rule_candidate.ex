@@ -44,6 +44,7 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
       |> project_row(request, fields, definitions, projection, schema, opts)
       |> with_unread(unread)
     else
+      {:error, %Error{details: %{fields: _}}} = error -> error
       _ -> pending()
     end
   end
@@ -74,7 +75,7 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
           [_type, default, identity, generated, _kind, _collation] ->
             cond do
               not Map.has_key?(types, field) or generated ->
-                {:halt, pending()}
+                {:halt, pending(field)}
 
               Map.has_key?(values, field) and not (identity and is_nil(values[field])) ->
                 {:cont, {:ok, values}}
@@ -83,11 +84,11 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
                 {:cont, {:ok, Map.put(values, field, nil)}}
 
               true ->
-                {:halt, pending()}
+                {:halt, pending(field)}
             end
 
           _ ->
-            {:halt, pending()}
+            {:halt, pending(field)}
         end
       end)
       |> case do
@@ -156,7 +157,7 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
         definition = if collation, do: definition <> " COLLATE " <> collation, else: definition
         {:cont, {:ok, fields ++ [field], definitions ++ [definition]}}
       else
-        _ -> {:halt, pending()}
+        _ -> {:halt, pending(field)}
       end
     end)
   end
@@ -255,6 +256,12 @@ defmodule SelectoDBPostgreSQL.RuleCandidate do
         _ -> quoted
       end
     end)
+  end
+
+  # The field is named: a rule reads it, or it cannot be left out.
+  defp pending(field) do
+    {:error, %Error{} = error} = pending()
+    {:error, %{error | details: Map.put(error.details, :fields, [field])}}
   end
 
   defp pending,

@@ -3,6 +3,8 @@
 Unreleased
 ----------
 
+- The details of `:required_data_rule_pending` name the field that the database's column
+  cannot give the rule (`:fields`).
 - Failed live and precommit reports keep up to 16 failed test names, each up to 160 characters.
 - Fixed: the `timeout:` of a write also limits the statements that first ask for the columns
   of its table and for the version of the server. Before, each could wait 15 seconds for a
