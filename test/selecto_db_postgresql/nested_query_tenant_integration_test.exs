@@ -1,3 +1,5 @@
+Code.require_file("test/support/refused_domains.exs", Mix.Project.deps_paths()[:selecto])
+
 defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
   @moduledoc """
   A query limited to a tenant refuses a nested query that is not, for every way
@@ -7,6 +9,7 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
 
   alias Selecto.Expr
   alias SelectoDBPostgreSQL.Adapter
+  alias SelectoTest.RefusedDomains
   alias SelectoDBPostgreSQL.Verification.ConnectionOptions
 
   @moduletag :postgres
@@ -352,7 +355,8 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
 
   @org_id %{tenant_id: 1, tenant_field: "org_id"}
 
-  # Regions is a shared table; its invoices belong to tenants.
+  # Regions is a shared table; its invoices belong to tenants. The domain does not load,
+  # and its builders keep to the tenant all the same.
   defp billed_regions(%{connection: connection}, table \\ "regions") do
     regions_domain()
     |> put_in([:source, :source_table], table)
@@ -366,7 +370,7 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
     })
     |> Map.put(:schemas, %{invoices: invoices_domain().source})
     |> Map.put(:joins, %{invoices: %{type: :inner, name: "invoices"}})
-    |> Selecto.configure!(connection, adapter: Adapter)
+    |> RefusedDomains.refused!(connection, adapter: Adapter)
   end
 
   test "a shared table joined to a tenant relation is refused unless it is bound", context do
@@ -374,8 +378,11 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
     related = context |> billed_regions() |> Selecto.filter(Expr.related_exists("invoices"))
     nest = &Selecto.filter(&1, Expr.subquery_in("id", column(&2, "account_id")))
 
-    # What it would read: account 2 is reached only through tenant 2's invoice.
-    for nested <- [joined, related], do: assert(ids(nest.(accounts(context), nested)) == [1, 2])
+    # Account 2 is reached only through tenant 2's invoice.
+    assert sql_ids(context, """
+           SELECT id FROM accounts WHERE id IN (
+             SELECT r.account_id FROM regions r JOIN invoices i ON i.account_id = r.account_id)
+           """) == [1, 2]
 
     for nested <- [joined, related],
         nest <- [nest, &cte/2, &join_subquery/2, &union_operand/2] do
@@ -463,9 +470,12 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
              """)
   end
 
-  # Accounts with every way to reach a tenant's rows from it. `tenant_field` is
-  # nil for a root that does not declare its tenant column.
+  # Accounts with every way to reach a tenant's rows from it; its regions belong to it.
+  # `tenant_field` is nil for a root that does not declare its tenant column: that domain
+  # does not load.
   defp ledgers(%{connection: connection}, tenant_field) do
+    configure = if tenant_field, do: &Selecto.configure!/3, else: &RefusedDomains.refused!/3
+
     link = fn queryable, owner_key, related_key ->
       %{queryable: queryable, field: queryable, owner_key: owner_key, related_key: related_key}
     end
@@ -496,7 +506,8 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
     })
     |> put_in([:source, :associations], %{
       invoices: invoices,
-      regions: link.(:regions, :id, :account_id),
+      regions:
+        Map.merge(link.(:regions, :id, :account_id), %{cardinality: :many, ownership: :owned}),
       labels: labels
     })
     |> Map.put(:schemas, %{
@@ -514,7 +525,7 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
       regions: Map.put(left.("regions"), :joins, %{bills: left.("bills")}),
       labels: left.("labels")
     })
-    |> Selecto.configure!(connection, adapter: Adapter)
+    |> configure.(connection, adapter: Adapter)
     |> column("id")
   end
 
@@ -1003,11 +1014,9 @@ defmodule SelectoDBPostgreSQL.NestedQueryTenantIntegrationTest do
           domain("", "account_labels", :org_id, [:account_id, :label_id, :org_id]).source
       })
       |> Map.put(:joins, %{labels: %{type: :left, name: "labels"}})
-      |> Selecto.configure!(context.connection, adapter: Adapter)
+      |> RefusedDomains.refused!(context.connection, adapter: Adapter)
       |> column("id")
       |> Selecto.filter(Expr.related_exists("labels"))
-
-    assert ids(regions) == [1, 2]
 
     assert regions |> Selecto.with_tenant(@org_id) |> ids() ==
              sql_ids(context, """

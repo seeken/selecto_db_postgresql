@@ -32,7 +32,6 @@ defmodule SelectoDBPostgreSQL.CallLimitIntegrationTest do
     schemas: %{},
     joins: %{},
     writes: %{
-      schema_version: 1,
       operations: %{insert: %{enabled: true}, update: %{enabled: true}},
       fields: %{
         id: %{insertable: true},

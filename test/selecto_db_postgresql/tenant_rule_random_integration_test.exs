@@ -1,3 +1,5 @@
+Code.require_file("test/support/refused_domains.exs", Mix.Project.deps_paths()[:selecto])
+
 defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
   @moduledoc """
   Whatever a limited query nests, joins or combines, its answer is the one that
@@ -283,7 +285,9 @@ defmodule SelectoDBPostgreSQL.TenantRuleRandomIntegrationTest do
     domain =
       if scope, do: Map.put(domain, :writes, %{scope: %{tenant: %{field: scope}}}), else: domain
 
-    Selecto.configure!(domain, connection, adapter: Adapter)
+    # `loose` and `shared` lead to the tables of tenants, so the domain does not load. The
+    # rule holds in the builders by itself.
+    SelectoTest.RefusedDomains.refused!(domain, connection, adapter: Adapter)
   end
 
   # The tenant is attached or required, and a site is always required.

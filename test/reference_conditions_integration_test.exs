@@ -269,10 +269,13 @@ defmodule SelectoDBPostgreSQL.ReferenceConditionsIntegrationTest do
   end
 
   defp set(db, children, id \\ "id") do
-    # Without a tenant, whose contract a MERGE does not apply.
+    # No table has a tenant here: a MERGE does not apply the contract of one.
     open = fn domain ->
       domain
       |> update_in([:source], &Map.delete(&1, :tenant_field))
+      |> Map.update(:schemas, %{}, fn schemas ->
+        Map.new(schemas, fn {name, schema} -> {name, Map.delete(schema, :tenant_field)} end)
+      end)
       |> update_in([:writes, :scope], &Map.delete(&1, :tenant))
     end
 

@@ -70,7 +70,6 @@ defmodule SelectoDBPostgreSQL.TenantWriteLimitsIntegrationTest do
     }
 
     writes = %{
-      enabled: true,
       operations: %{
         insert: %{enabled: true},
         update: %{enabled: true},
